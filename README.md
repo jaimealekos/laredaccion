@@ -43,26 +43,27 @@ instala en tu propio equipo o servidor con Docker.
 - **Varias cuentas.** Cada persona tiene su perfil, sus vistas y sus periódicos. El administrador
   invita a las demás por correo.
 
-## Por qué te interesa
+## Filosofía
 
-**Una portada en lugar de veinte.** Para saber qué pasa hay que abrir muchos periódicos, y en todos
-aparecen las mismas noticias. La Redacción hace esa ronda por ti y te da el resultado en una sola
-página.
+**Una portada es una decisión.** Lo que un periódico pone arriba dice tanto como lo que cuenta. Al
+juntar las portadas se ven esas decisiones: qué abre cada uno, qué deja en un rincón y qué ni
+siquiera menciona.
 
-**Ver el mismo hecho desde varios ángulos.** Cada medio elige sus palabras, lo que destaca y lo que
-calla. Con los titulares de una misma noticia juntos, la diferencia se ve de un vistazo: qué verbo
-usa cada uno, a quién pone de sujeto, quién lo lleva en portada y quién lo esconde. Es la forma más
-rápida de leer la prensa con criterio propio.
+**No hace falta un medio neutral.** Es mejor leer varios a la vez. La diferencia entre ellos ya es
+información: el verbo que elige cada uno, a quién pone de sujeto, qué cifra destaca.
 
-**Saber qué es importante de verdad.** Si una noticia abre todas las portadas, es la noticia del día.
-Si solo la da un medio, también es un dato. La portada combinada mide el consenso de la prensa, no el
-de un solo periódico.
+**La importancia la marca el conjunto.** Si muchas redacciones independientes llevan una noticia
+arriba, es la noticia del día. Si solo la da una, eso también dice algo.
 
-**Sin algoritmo ajeno.** El orden lo decide una fórmula que ves y ajustas, con tus datos en tu
-servidor. Nadie más sabe qué lees.
+**Lo que te interesa no tapa lo que importa.** El orden mezcla tu interés con el peso en las
+portadas. Así no te quedas solo con tus temas, y una noticia grande te llega aunque nunca abras esa
+sección. El programa no busca que pases más rato en él.
 
-**Barato.** La IA solo trabaja con titulares, no con artículos enteros. Con un modelo económico, un
-mes de uso cuesta unos pocos dólares, y la página «Consumo IA» te enseña el gasto al día.
+**La IA ordena, no escribe.** Solo lee titulares para agruparlos y etiquetarlos. No reescribe
+noticias ni se inventa nada. Cada titular lleva al periódico original, que es el que recibe la
+visita.
+
+**Es tuyo.** Corre en tu equipo, la fórmula está a la vista y nadie más sabe qué lees.
 
 ## Capturas
 
