@@ -1,11 +1,17 @@
 # La Redacción
 
+<div align="justify">
+
 **Todas las portadas de la prensa en una sola página.** La Redacción lee cada pocos minutos las
 portadas de los periódicos que elijas y junta en una sola noticia lo que todos cuentan. Te enseña
 cómo lo titula cada medio y ordena la portada según lo que te interesa. Es software libre y se
 instala en tu propio equipo o servidor con Docker.
 
+</div>
+
 ![Portada de La Redacción](docs/capturas/portada.png)
+
+<div align="justify">
 
 ## Qué hace, paso a paso
 
@@ -60,16 +66,20 @@ mes de uso cuesta unos pocos dólares, y la página «Consumo IA» te enseña el
 
 ## Capturas
 
+**Una historia:** cómo la titula cada periódico, por qué sale donde sale y con qué peso.
+
+![Historia con los titulares de cada medio](docs/capturas/historia.png)
+
 | | |
 |---|---|
-| ![Historia con los titulares de cada medio](docs/capturas/historia.png) | ![Vista personalizada](docs/capturas/vista.png) |
-| Una historia: cómo la titula cada periódico | Una vista creada con una frase |
-| ![Opinión](docs/capturas/opinion.png) | ![Resumen del día](docs/capturas/resumen.png) |
-| Opinión, por medio | Resumen del día |
-| ![Periódicos](docs/capturas/periodicos.png) | ![Motor de IA](docs/capturas/motor-ia.png) |
-| Añadir un periódico solo con su dirección | Elegir proveedor y modelo de IA |
-| ![Consumo IA](docs/capturas/consumo.png) | ![Ajustes del usuario](docs/capturas/ajustes.png) |
-| Consumo y saldo de la IA | Ajustes de cada lector |
+| ![Vista personalizada](docs/capturas/vista.png) | ![Opinión](docs/capturas/opinion.png) |
+| Una vista creada con una frase | Opinión, por medio |
+| ![Resumen del día](docs/capturas/resumen.png) | ![Periódicos](docs/capturas/periodicos.png) |
+| Resumen del día | Añadir un periódico solo con su dirección |
+| ![Motor de IA](docs/capturas/motor-ia.png) | ![Consumo IA](docs/capturas/consumo.png) |
+| Elegir proveedor y modelo de IA | Consumo y saldo de la IA |
+| ![Ajustes del usuario](docs/capturas/ajustes.png) | |
+| Ajustes de cada lector | |
 
 ## Instalación
 
@@ -196,3 +206,5 @@ LAREDACCION_AI_DISABLED=1 .venv/bin/python -m laredaccion.main     # http://loca
 ## Licencia
 
 [MIT](LICENSE).
+
+</div>
