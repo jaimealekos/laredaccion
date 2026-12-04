@@ -1,0 +1,108 @@
+settings:
+  # Minutos entre recogidas de cada fuente (5..1440).
+  cadence_min: 30
+  # Intereses en lenguaje natural que describen al lector.
+  profile_text: ""
+  # Pesos de la nota del feed: interés, criterio editorial y frescura.
+  weights: {interest: 0.5, editorial: 0.3, freshness: 0.2}
+  # Días que se conservan los vectores de IA de los artículos (1..365).
+  retention_days: 30
+  # Horas de Madrid a las que se hace la foto de la portada (0..23, sin repetir).
+  snapshot_hours: [2, 8, 14, 20]
+  # Minutos de gracia tras la hora para hacer la foto; después se pierde (1..1440).
+  snapshot_grace_min: 90
+  # Historias guardadas en cada foto (1..200).
+  snapshot_limit: 60
+  # Hora local Europe/Madrid del resumen diario (0..23).
+  digest_hour: 7
+  # Ventana en horas para que una historia actualizada entre en el feed (1..168).
+  feed_window_hours: 36
+  # Ventana en horas de los artículos de opinión (1..168).
+  opinion_window_hours: 48
+  # Máximo de artículos de un mismo medio en la sección Opinión (1..20).
+  opinion_per_source_max: 3
+  # Páginas de artículo descargadas por ciclo para sacar firma e imagen (0..1000; 0 = apagado).
+  author_fetch_max: 150
+  # Artículos distintos mínimos para considerar genérica una imagen repetida (0..1000; 0 = apagado).
+  generic_image_min_articles: 3
+  # Titulares más cortos que esto se descartan en portada.
+  min_title_len: 25
+  # Vida media en horas del peso de un evento, por tipo de noticia.
+  half_lives_h:
+    ultima_hora: 6
+    noticia: 18
+    analisis: 48
+    opinion: 48
+    entrevista: 48
+    servicio: 24
+    deportes: 18
+    otros: 24
+  # Umbrales y ventana del agrupador de historias.
+  cluster:
+    same_threshold: 0.75
+    doubt_threshold: 0.55
+    window_hours: 48
+  # Parámetros del cálculo del perfil de interés.
+  interest:
+    window_days: 60
+    half_life_days: 14.0
+    prior: 3.0
+    text_weight: 3.0
+    cos_center: 0.30
+    cos_scale: 0.30
+    vector_share: 0.5
+  # Umbrales y lote del emparejamiento con vistas.
+  views:
+    candidate_threshold: 0.45
+    accept_threshold: 0.82
+    batch_size: 30
+  # Red saliente hacia medios de terceros: tope de cuerpo por respuesta
+  # (bytes) y plazo total de cada petición, redirecciones incluidas (segundos).
+  fetch:
+    max_bytes: 5242880
+    total_timeout_s: 30.0
+
+ai:
+  # Proveedor y modelo de chat mientras el administrador no guarde otros.
+  default_chat_provider: "opencode_go"
+  default_chat_model: "deepseek-v4.1-flash"
+  # Proveedor de embeddings mientras el administrador no guarde otro.
+  default_embed_provider: "opencode_go"
+  # Dimensiones de los vectores de embedding (no cambiar: invalidaría los guardados).
+  embed_dims: 1024
+  # Titulares por llamada de etiquetado.
+  batch_size: 40
+  # Intentos de etiquetado por artículo antes de abandonarlo.
+  max_attempts: 3
+  # Tiempo máximo en segundos de cada llamada HTTP.
+  timeout_s: 120.0
+  # Reintentos por llamada HTTP (429, 5xx, timeout, JSON inválido).
+  retries: 3
+  # User-Agent propio que exige el proveedor de chat.
+  user_agent: "laredaccion/0.1"
+  # Precios en USD por millón de tokens. Revisados el 2026-12-03; revísalos si
+  # cambian. DeepSeek: input, cache_read y output en hora valle.
+  prices:
+    deepseek:
+      deepseek-flash: {input: 0.15, cache_read: 0.003, output: 0.6}
+      deepseek-v4-pro: {input: 0.66, cache_read: 0.022, output: 1.98}
+    anthropic:
+      claude-fable-5-2: {input: 8, output: 40}
+      claude-fable-5-1: {input: 10, output: 50}
+      claude-fable-5: {input: 10, output: 50}
+      claude-opus-5-5: {input: 4, output: 20}
+      claude-opus-5: {input: 5, output: 25}
+      claude-opus-4-8: {input: 5, output: 25}
+      claude-opus-4-7: {input: 5, output: 25}
+      claude-opus-4-6: {input: 5, output: 25}
+      claude-opus-4-5-20251101: {input: 5, output: 25}
+      claude-sonnet-5-5: {input: 2, output: 10}
+      claude-sonnet-5: {input: 2, output: 10}
+      claude-sonnet-4-6: {input: 3, output: 15}
+      claude-haiku-5-5: {input: 0.10, output: 0.50}
+      claude-haiku-4-5-20251001: {input: 1, output: 5}
+  # Hora punta de DeepSeek: multiplica los precios (lunes a viernes, UTC).
+  deepseek_peak:
+    factor: 2
+    weekdays: [0, 1, 2, 3, 4]
+    hours_utc: [[1, 4], [6, 10]]

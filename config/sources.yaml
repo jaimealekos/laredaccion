@@ -1,0 +1,22 @@
+sources:
+  - {id: elpais, name: El País, category: general, home_url: "https://elpais.com", rss_urls: ["https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada"], scrape_home: false}
+  - {id: elmundo, name: El Mundo, category: general, home_url: "https://www.elmundo.es", rss_urls: ["https://e00-elmundo.uecdn.es/elmundo/rss/portada.xml"], scrape_home: true}
+  - {id: abc, name: ABC, category: general, home_url: "https://www.abc.es", rss_urls: ["https://www.abc.es/rss/2.0/portada/"], scrape_home: true}
+  - {id: elespanol, name: El Español, category: general, home_url: "https://www.elespanol.com", rss_urls: ["https://www.elespanol.com/rss/"], scrape_home: true}
+  - {id: eldiario, name: elDiario.es, category: general, home_url: "https://www.eldiario.es", rss_urls: ["https://www.eldiario.es/rss/"], scrape_home: true}
+  - {id: theobjective, name: The Objective, category: general, home_url: "https://theobjective.com", rss_urls: ["https://theobjective.com/feed/"], scrape_home: true}
+  - {id: vozpopuli, name: Vozpópuli, category: general, home_url: "https://www.vozpopuli.com", rss_urls: [], scrape_home: true}
+  - {id: telemadrid, name: Telemadrid, category: general, home_url: "https://www.telemadrid.es", rss_urls: ["https://www.telemadrid.es/rss/"], scrape_home: true}
+  - {id: madridiario, name: Madridiario, category: general, home_url: "https://www.madridiario.es", rss_urls: ["https://www.madridiario.es/rss/ultimasNoticias/"], scrape_home: true}
+  - {id: elplural, name: El Plural, category: general, home_url: "https://www.elplural.com", rss_urls: ["https://www.elplural.com/uploads/feeds/feed_elplural_es.xml"], scrape_home: true}
+  - {id: publico, name: Público, category: general, home_url: "https://www.publico.es", rss_urls: [], scrape_home: true}
+  - {id: okdiario, name: OKDIARIO, category: general, home_url: "https://okdiario.com", rss_urls: ["https://okdiario.com/feed"], scrape_home: true}
+  - {id: eldebate, name: El Debate, category: general, home_url: "https://www.eldebate.com", rss_urls: ["https://www.eldebate.com/rss/home.xml"], scrape_home: true}
+  - {id: elconfidencial, name: El Confidencial, category: general, home_url: "https://www.elconfidencial.com", rss_urls: ["https://rss.elconfidencial.com/espana/"], scrape_home: true}
+  - {id: elindependiente, name: El Independiente, category: general, home_url: "https://www.elindependiente.com", rss_urls: ["https://www.elindependiente.com/feed/"], scrape_home: true}
+  - {id: libertaddigital, name: Libertad Digital, category: general, home_url: "https://www.libertaddigital.com", rss_urls: ["https://feeds2.feedburner.com/libertaddigital/portada"], scrape_home: true}
+  - {id: infolibre, name: infoLibre, category: general, home_url: "https://www.infolibre.es", rss_urls: ["https://www.infolibre.es/rss"], scrape_home: true}
+  - {id: lavanguardia, name: La Vanguardia, category: general, home_url: "https://www.lavanguardia.com", rss_urls: ["https://www.lavanguardia.com/rss/home.xml"], scrape_home: true}
+  - {id: larazon, name: La Razón, category: general, home_url: "https://www.larazon.es", rss_urls: ["https://www.larazon.es/?outputType=xml"], scrape_home: true}
+  - {id: marca, name: Marca, category: deportes, home_url: "https://www.marca.com", rss_urls: ["https://e00-marca.uecdn.es/rss/portada.xml"], scrape_home: true}
+  - {id: as, name: AS, category: deportes, home_url: "https://as.com", rss_urls: ["https://feeds.as.com/mrss-s/pages/as/site/as.com/portada"], scrape_home: false}

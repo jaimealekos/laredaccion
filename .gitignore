@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+.env
+*.db
+*.sqlite
+data/
+datos/
+secret.key
+logs/
+.venv/
+.claude/launch.json

@@ -1,0 +1,53 @@
+# La Redacción con Docker Compose. Configuración en .env (copia deploy/env.example), fuera del repositorio.
+#   docker compose up -d                     → solo la aplicación, en http://localhost:8098
+#   docker compose --profile https up -d     → además Caddy con HTTPS (certificado automático y
+#                                              intercambio de claves postcuántico X25519MLKEM768)
+services:
+  laredaccion:
+    build: .
+    image: laredaccion:latest
+    container_name: laredaccion
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 512m
+    env_file: .env
+    environment:
+      # Detrás de Caddy hay que poner LAREDACCION_TRUSTED_PROXIES=* en .env.
+      LAREDACCION_TRUSTED_PROXIES: ${LAREDACCION_TRUSTED_PROXIES:-127.0.0.1}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      # Por defecto solo escucha en este equipo. Para la red local pon LAREDACCION_BIND=0.0.0.0;
+      # para internet, usa el perfil https en lugar de abrir este puerto.
+      - "${LAREDACCION_BIND:-127.0.0.1}:${LAREDACCION_HOST_PORT:-8098}:8098"
+    volumes:
+      # Volumen con nombre (escribe el usuario 1000); LAREDACCION_DATA_PATH permite una ruta del equipo.
+      - ${LAREDACCION_DATA_PATH:-laredaccion_datos}:/data
+
+  caddy:
+    image: caddy:2.10-alpine
+    container_name: laredaccion-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - laredaccion
+    environment:
+      LAREDACCION_DOMAIN: ${LAREDACCION_DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  laredaccion_datos:
+  caddy_data:
+  caddy_config:
