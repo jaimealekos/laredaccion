@@ -80,7 +80,7 @@ embeddings hace falta OpenCode Go u OpenRouter.
 
 1. Descarga el programa y prepara la configuración:
    ```sh
-   git clone https://github.com/<usuario>/laredaccion.git
+   git clone https://github.com/jaimealekos/laredaccion.git
    cd laredaccion
    cp deploy/env.example .env
    ```
