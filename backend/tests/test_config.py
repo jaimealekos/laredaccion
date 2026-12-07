@@ -283,7 +283,7 @@ def test_id_de_fuente_con_caracteres_no_validos_lanza_config_error(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Hallazgo 1: campos obligatorios de las fuentes
+# Campos obligatorios de las fuentes
 FUENTE_BASE = {
     "id": "abc",
     "name": "ABC",
@@ -311,20 +311,20 @@ def test_fuente_que_no_es_mapa_lanza_config_error(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Hallazgo 2: pesos con forma o tipos inválidos
+# Pesos con forma o tipos inválidos
 @pytest.mark.parametrize("pesos", [5, {"interest": "a"}])
 def test_apply_overrides_rechaza_pesos_invalidos(pesos):
     with pytest.raises(config.ConfigError):
         config.apply_overrides(config.Settings(), {"weights": pesos})
 
 
-# Hallazgo 3: profile_text no es texto
+# El campo profile_text no es texto
 def test_apply_overrides_rechaza_profile_text_no_texto():
     with pytest.raises(config.ConfigError, match="profile_text"):
         config.apply_overrides(config.Settings(), {"profile_text": 5})
 
 
-# Hallazgo 4: tipos de ai/cluster/interest/views y orden de umbrales
+# Tipos de ai/cluster/interest/views y orden de umbrales
 @pytest.mark.parametrize(
     "seccion,campo,valor",
     [
@@ -371,7 +371,7 @@ def test_views_rechaza_candidate_threshold_mayor_que_accept_threshold(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Hallazgo 5: variables de entorno y claves desconocidas
+# Variables de entorno y claves desconocidas
 def test_port_por_defecto_es_8098(tmp_path):
     cfg = config.load_config(_write_config(tmp_path), AI_KEY)
 

@@ -154,7 +154,7 @@ def _seed_article(
 
 
 # A1: orden alfabético real (sin tildes ni mayúsculas). El espacio sigue
-# contando, como en el criterio 3: «El País» va antes que «elDiario.es».
+# contando: «El País» va antes que «elDiario.es».
 def test_list_sources_y_source_status_orden_alfabetico(tmp_path):
     conn = storage.connect(tmp_path / "lar.db")
     try:
