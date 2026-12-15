@@ -9,7 +9,7 @@ import logging
 import sqlite3
 import zlib
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +24,8 @@ _SCHEMA_VERSION = 1
 _PENDING_MAX_ATTEMPTS = 3
 _USAGE_RETENTION_DAYS = 400
 _BUSY_TIMEOUT_MS = 5000
+# Tope de variables de una consulta IN de SQLite.
+_BATCH_SIZE = 500
 GENERIC_IMAGE_WINDOW_DAYS = 7
 
 # Tabla añadida el 01/12/2026: va aparte para crearla también en bases existentes.
@@ -126,6 +128,130 @@ CREATE TABLE IF NOT EXISTS ai_keys (
 
 _AI_TABLES_DDL = _AI_CONFIG_DDL + _AI_KEYS_DDL
 
+# Índice añadido el 04/12/2026: las apariciones también se buscan por artículo.
+_APPEARANCES_ARTICLE_INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS appearances_article ON appearances(article_id);
+"""
+
+# Tabla añadida el 13/12/2026: historial de titulares por artículo y vía.
+_ARTICLE_TITLES_DDL = """
+CREATE TABLE IF NOT EXISTS article_titles (
+  id INTEGER PRIMARY KEY,
+  article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS article_titles_article ON article_titles(article_id);
+CREATE INDEX IF NOT EXISTS article_titles_seen ON article_titles(seen_at);
+"""
+
+# Tabla añadida el 13/12/2026: clientes con acceso a la API pública.
+_API_CLIENTS_DDL = """
+CREATE TABLE IF NOT EXISTS api_clients (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  status TEXT NOT NULL,
+  key_hash TEXT UNIQUE,
+  key_hint TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  last_used_at TEXT,
+  requests INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS api_clients_status ON api_clients(status);
+"""
+
+# Tabla añadida el 13/12/2026: resúmenes semanales guardados como foto fija.
+_WEEKLY_DIGESTS_DDL = """
+CREATE TABLE IF NOT EXISTS weekly_digests (
+  id INTEGER PRIMARY KEY,
+  day TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  items TEXT NOT NULL
+);
+"""
+
+# Tablas añadidas el 13/12/2026: credenciales y cola del bot de X.
+_XBOT_DDL = """
+CREATE TABLE IF NOT EXISTS x_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  api_key TEXT,
+  api_secret TEXT,
+  access_token TEXT,
+  access_secret TEXT,
+  daily_limit INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS x_queue (
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL,
+  url TEXT,
+  origin TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at TEXT,
+  error TEXT,
+  tweet_id TEXT
+);
+CREATE INDEX IF NOT EXISTS x_queue_status ON x_queue(status, created_at);
+"""
+
+# Tabla añadida el 05/12/2026: historial de ciclos con actividad del pipeline.
+_CYCLES_DDL = """
+CREATE TABLE IF NOT EXISTS cycles (
+  id INTEGER PRIMARY KEY,
+  started TEXT NOT NULL,
+  finished TEXT NOT NULL,
+  fetched INTEGER NOT NULL,
+  failed INTEGER NOT NULL,
+  new_articles INTEGER NOT NULL,
+  tagged INTEGER NOT NULL,
+  tag_failed INTEGER NOT NULL,
+  new_stories INTEGER NOT NULL,
+  joined INTEGER NOT NULL,
+  asked_ai INTEGER NOT NULL,
+  view_matches INTEGER NOT NULL,
+  digest INTEGER NOT NULL,
+  purged INTEGER NOT NULL,
+  errors TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cycles_started ON cycles(started);
+"""
+
+# Tablas y columnas añadidas el 05/12/2026: proxy de descarga y memoria del
+# modo automático. Van aparte para crearlas también en bases existentes.
+_PROXY_DDL = """
+CREATE TABLE IF NOT EXISTS proxy_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  url TEXT NOT NULL,
+  username TEXT,
+  password TEXT,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proxy_health (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_ok_at TEXT,
+  last_error_at TEXT,
+  last_error TEXT,
+  last_latency_ms INTEGER
+);
+CREATE TABLE IF NOT EXISTS source_proxy_state (
+  source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+  direct_fail_streak INTEGER NOT NULL DEFAULT 0,
+  proxy_until TEXT
+);
+CREATE TABLE IF NOT EXISTS alert_state (
+  key TEXT PRIMARY KEY,
+  level TEXT NOT NULL,
+  notified_at TEXT NOT NULL
+);
+"""
+
 _SCHEMA = _USER_TABLES_DDL + _MAIL_CONFIG_DDL + _AI_TABLES_DDL + """
 CREATE TABLE IF NOT EXISTS sources (
   id TEXT PRIMARY KEY,
@@ -138,7 +264,9 @@ CREATE TABLE IF NOT EXISTS sources (
   enabled INTEGER NOT NULL DEFAULT 1,
   cadence_min INTEGER,
   origin TEXT NOT NULL DEFAULT 'config',
-  removed INTEGER NOT NULL DEFAULT 0
+  removed INTEGER NOT NULL DEFAULT 0,
+  proxy_mode TEXT NOT NULL DEFAULT 'auto',
+  ideology TEXT
 );
 CREATE TABLE IF NOT EXISTS fetches (
   id INTEGER PRIMARY KEY,
@@ -146,7 +274,8 @@ CREATE TABLE IF NOT EXISTS fetches (
   ts TEXT NOT NULL,
   ok INTEGER NOT NULL,
   error TEXT,
-  n_items INTEGER NOT NULL
+  n_items INTEGER NOT NULL,
+  via_proxy INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS fetches_source_ts ON fetches(source_id, ts);
 CREATE TABLE IF NOT EXISTS stories (
@@ -155,7 +284,12 @@ CREATE TABLE IF NOT EXISTS stories (
   centroid BLOB NOT NULL,
   n_articles INTEGER NOT NULL,
   first_seen TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  gen_title TEXT,
+  gen_title_at TEXT,
+  gen_title_sources INTEGER,
+  gen_title_facts TEXT,
+  gen_title_tried_at TEXT
 );
 CREATE INDEX IF NOT EXISTS stories_updated ON stories(updated_at);
 CREATE TABLE IF NOT EXISTS articles (
@@ -192,6 +326,7 @@ CREATE TABLE IF NOT EXISTS appearances (
   heading_level INTEGER,
   PRIMARY KEY (fetch_id, article_id)
 );
+""" + _APPEARANCES_ARTICLE_INDEX_DDL + """
 CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
   title, summary, content='articles', content_rowid='id',
   tokenize='unicode61 remove_diacritics 2'
@@ -271,7 +406,13 @@ _ARTICLE_COLUMNS = (
     "first_seen, last_seen, topic, subtopic, entities, kind, scope, "
     "embedding, tag_attempts, story_id, author"
 )
-_STORY_COLUMNS = "id, title, centroid, n_articles, first_seen, updated_at"
+# Igual que _ARTICLE_COLUMNS sin leer el vector (unos 16 KB por artículo).
+_ARTICLE_COLUMNS_LIGHT = _ARTICLE_COLUMNS.replace("embedding,", "NULL AS embedding,")
+_STORY_COLUMNS = (
+    "id, title, centroid, n_articles, first_seen, updated_at, "
+    "gen_title, gen_title_at, gen_title_sources, gen_title_facts, "
+    "gen_title_tried_at"
+)
 
 
 def connect(db_path: Path) -> sqlite3.Connection:
@@ -294,10 +435,19 @@ def connect(db_path: Path) -> sqlite3.Connection:
     _migrate_events_user_id(conn)
     _migrate_views_user_id(conn)
     _migrate_ai_usage_provider(conn)
+    _migrate_appearances_index(conn)
     conn.executescript(_FRONT_SNAPSHOTS_DDL)
     conn.executescript(_STORY_MERGE_REJECTIONS_DDL)
     conn.executescript(_MAIL_CONFIG_DDL)
     conn.executescript(_AI_TABLES_DDL)
+    conn.executescript(_CYCLES_DDL)
+    conn.executescript(_ARTICLE_TITLES_DDL)
+    conn.executescript(_API_CLIENTS_DDL)
+    conn.executescript(_WEEKLY_DIGESTS_DDL)
+    conn.executescript(_XBOT_DDL)
+    _migrate_stories(conn)
+    _migrate_fetches(conn)
+    conn.executescript(_PROXY_DDL)
     encrypt_stored_secrets(conn)
     return conn
 
@@ -323,25 +473,32 @@ def encrypt_stored_secrets(conn: sqlite3.Connection) -> None:
             "No se pudieron cifrar los secretos guardados: %s", exc
         )
         return
-    for table, id_column, value_column in (
-        ("ai_keys", "provider", "api_key"),
-        ("mail_config", "id", "app_password"),
+    for table, id_column, value_columns in (
+        ("ai_keys", "provider", ("api_key",)),
+        ("mail_config", "id", ("app_password",)),
+        ("proxy_config", "id", ("password",)),
+        (
+            "x_config",
+            "id",
+            ("api_key", "api_secret", "access_token", "access_secret"),
+        ),
     ):
-        rows = conn.execute(
-            f"SELECT {id_column} AS record_id, {value_column} AS value "
-            f"FROM {table}"
-        ).fetchall()
-        for row in rows:
-            value = row["value"]
-            if not value or secretbox.is_encrypted(value):
-                continue
-            encrypted = box.encrypt(value, str(row["record_id"]))
-            with conn:
-                conn.execute(
-                    f"UPDATE {table} SET {value_column} = ? "
-                    f"WHERE {id_column} = ?",
-                    (encrypted, row["record_id"]),
-                )
+        for value_column in value_columns:
+            rows = conn.execute(
+                f"SELECT {id_column} AS record_id, {value_column} AS value "
+                f"FROM {table}"
+            ).fetchall()
+            for row in rows:
+                value = row["value"]
+                if not value or secretbox.is_encrypted(value):
+                    continue
+                encrypted = box.encrypt(value, str(row["record_id"]))
+                with conn:
+                    conn.execute(
+                        f"UPDATE {table} SET {value_column} = ? "
+                        f"WHERE {id_column} = ?",
+                        (encrypted, row["record_id"]),
+                    )
 
 
 def _migrate_events_user_id(conn: sqlite3.Connection) -> None:
@@ -429,6 +586,21 @@ def _migrate_ai_usage_provider(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_appearances_index(conn: sqlite3.Connection) -> None:
+    """Crea el índice por artículo también en bases creadas antes.
+
+    Las bases de prueba antiguas pueden no tener aún la tabla `appearances`;
+    en ese caso no hay nada que indexar.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'appearances'"
+    ).fetchone()
+    if exists is None:
+        return
+    conn.executescript(_APPEARANCES_ARTICLE_INDEX_DDL)
+
+
 def _migrate_digests(conn: sqlite3.Connection) -> None:
     """Añade la columna de detalle a bases creadas antes."""
     exists = conn.execute(
@@ -465,6 +637,60 @@ def _migrate_sources(conn: sqlite3.Connection) -> None:
         if "removed" not in columns:
             conn.execute(
                 "ALTER TABLE sources ADD COLUMN removed INTEGER NOT NULL "
+                "DEFAULT 0"
+            )
+        if "proxy_mode" not in columns:
+            conn.execute(
+                "ALTER TABLE sources ADD COLUMN proxy_mode TEXT NOT NULL "
+                "DEFAULT 'auto'"
+            )
+        if "ideology" not in columns:
+            conn.execute("ALTER TABLE sources ADD COLUMN ideology TEXT")
+
+
+def _migrate_stories(conn: sqlite3.Connection) -> None:
+    """Añade las columnas del titular generado a bases creadas antes."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stories'"
+    ).fetchone()
+    if exists is None:
+        return
+    columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(stories)").fetchall()
+    }
+    with conn:
+        if "gen_title" not in columns:
+            conn.execute("ALTER TABLE stories ADD COLUMN gen_title TEXT")
+        if "gen_title_at" not in columns:
+            conn.execute("ALTER TABLE stories ADD COLUMN gen_title_at TEXT")
+        if "gen_title_sources" not in columns:
+            conn.execute(
+                "ALTER TABLE stories ADD COLUMN gen_title_sources INTEGER"
+            )
+        if "gen_title_facts" not in columns:
+            conn.execute("ALTER TABLE stories ADD COLUMN gen_title_facts TEXT")
+        if "gen_title_tried_at" not in columns:
+            conn.execute(
+                "ALTER TABLE stories ADD COLUMN gen_title_tried_at TEXT"
+            )
+
+
+def _migrate_fetches(conn: sqlite3.Connection) -> None:
+    """Añade `via_proxy` a `fetches` en bases creadas antes del 05/12/2026."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fetches'"
+    ).fetchone()
+    if exists is None:
+        return
+    columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(fetches)").fetchall()
+    }
+    if "via_proxy" not in columns:
+        with conn:
+            conn.execute(
+                "ALTER TABLE fetches ADD COLUMN via_proxy INTEGER NOT NULL "
                 "DEFAULT 0"
             )
 
@@ -604,6 +830,28 @@ def list_sources(
     return [_source_row(row) for row in rows]
 
 
+def active_session_user_ids(
+    conn: sqlite3.Connection, now: datetime
+) -> list[int]:
+    """Cuentas con al menos una sesión vigente, sin repetir.
+
+    Compara fechas parseadas, como `accounts.resolve_session`, porque las
+    cadenas ISO pueden llevar husos distintos y no ordenan igual.
+    """
+    rows = conn.execute(
+        "SELECT user_id, expires_at FROM sessions"
+    ).fetchall()
+    active: set[int] = set()
+    for row in rows:
+        expires = _parse_dt(row["expires_at"])
+        if expires is not None and expires > now:
+            active.add(row["user_id"])
+    return sorted(active)
+
+
+_UNSET = object()
+
+
 def update_source(
     conn: sqlite3.Connection,
     source_id: str,
@@ -611,8 +859,14 @@ def update_source(
     cadence_min: int | None,
     name: str | None = None,
     category: str | None = None,
+    proxy_mode: str | None = None,
+    ideology: object = _UNSET,
 ) -> models.SourceRow:
-    """Cambia solo los campos indicados y devuelve la fila actualizada."""
+    """Cambia solo los campos indicados y devuelve la fila actualizada.
+
+    `ideology` usa un centinela: `None` es un valor válido («sin asignar») y no
+    debe confundirse con «no tocar».
+    """
     row = conn.execute(
         "SELECT * FROM sources WHERE id = ? AND removed = 0", (source_id,)
     ).fetchone()
@@ -633,6 +887,12 @@ def update_source(
     if category is not None:
         assignments.append("category = ?")
         params.append(category)
+    if proxy_mode is not None:
+        assignments.append("proxy_mode = ?")
+        params.append(proxy_mode)
+    if ideology is not _UNSET:
+        assignments.append("ideology = ?")
+        params.append(ideology)
 
     if assignments:
         params.append(source_id)
@@ -659,21 +919,133 @@ def last_attempts(conn: sqlite3.Connection) -> dict[str, datetime]:
     }
 
 
+_QUOTE_MAP = str.maketrans(
+    {
+        "“": '"',
+        "”": '"',
+        "„": '"',
+        "«": '"',
+        "»": '"',
+        "‘": "'",
+        "’": "'",
+        "‚": "'",
+        "‛": "'",
+    }
+)
+
+
+def normalize_title(title: str) -> str:
+    """Normaliza un titular para comparar versiones sin falsos cambios."""
+    return " ".join(title.translate(_QUOTE_MAP).split()).strip().casefold()
+
+
+def _record_title_version(
+    conn: sqlite3.Connection,
+    article_id: int,
+    title: str,
+    origin: str,
+    seen_at: str,
+) -> str | None:
+    """Guarda la versión de un titular y dice si cambia el titular del artículo.
+
+    La versión inicial es la más antigua del artículo; cada vía (portada o RSS)
+    tiene su propia primera versión. Solo se cambia `articles.title` cuando la
+    vía nueva coincide con la inicial, para que un artículo que salta de una vía
+    a otra no «cambie» por sus dos titulares distintos.
+    """
+    rows = conn.execute(
+        """
+        SELECT title, origin FROM article_titles
+        WHERE article_id = ?
+        ORDER BY seen_at, id
+        """,
+        (article_id,),
+    ).fetchall()
+    if not rows:
+        conn.execute(
+            """
+            INSERT INTO article_titles (article_id, title, origin, seen_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (article_id, title, origin, seen_at),
+        )
+        return None
+
+    initial_origin = rows[0]["origin"]
+    last_same = next(
+        (row for row in reversed(rows) if row["origin"] == origin), None
+    )
+    if last_same is None:
+        conn.execute(
+            """
+            INSERT INTO article_titles (article_id, title, origin, seen_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (article_id, title, origin, seen_at),
+        )
+        return None
+    if normalize_title(last_same["title"]) == normalize_title(title):
+        return None
+
+    conn.execute(
+        """
+        INSERT INTO article_titles (article_id, title, origin, seen_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (article_id, title, origin, seen_at),
+    )
+    return title if origin == initial_origin else None
+
+
+def title_versions(
+    conn: sqlite3.Connection, article_ids: Sequence[int]
+) -> dict[int, list[dict]]:
+    """Versiones del origen inicial de cada artículo, de la vieja a la nueva."""
+    ids = sorted(set(article_ids))
+    if not ids:
+        return {}
+    result: dict[int, list[dict]] = {article_id: [] for article_id in ids}
+    grouped: dict[int, list[sqlite3.Row]] = {}
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT article_id, title, origin, seen_at FROM article_titles
+            WHERE article_id IN ({placeholders})
+            ORDER BY article_id, seen_at, id
+            """,
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            grouped.setdefault(row["article_id"], []).append(row)
+    for article_id, versions in grouped.items():
+        initial_origin = versions[0]["origin"]
+        result[article_id] = [
+            {"title": row["title"], "seen_at": _parse_dt(row["seen_at"])}
+            for row in versions
+            if row["origin"] == initial_origin
+        ]
+    return result
+
+
 def record_fetch(
     conn: sqlite3.Connection,
     source_id: str,
     outcome: models.FetchOutcome,
     now: datetime,
+    via_proxy: bool | None = None,
 ) -> list[int]:
     """Guarda una recogida y sus artículos; devuelve los ids nuevos."""
     now_text = _iso(now)
     new_ids: list[int] = []
+    proxied = outcome.via_proxy if via_proxy is None else via_proxy
 
     with conn:
         cursor = conn.execute(
             """
-            INSERT INTO fetches (source_id, ts, ok, error, n_items)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO fetches
+              (source_id, ts, ok, error, n_items, via_proxy)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -681,11 +1053,13 @@ def record_fetch(
                 1 if outcome.ok else 0,
                 outcome.error,
                 len(outcome.items),
+                1 if proxied else 0,
             ),
         )
         fetch_id = cursor.lastrowid
 
         for item in outcome.items:
+            origin = item.origin or "rss"
             existing = conn.execute(
                 "SELECT id FROM articles WHERE url = ?", (item.url,)
             ).fetchone()
@@ -712,36 +1086,69 @@ def record_fetch(
                 )
                 article_id = cursor.lastrowid
                 new_ids.append(article_id)
+                _record_title_version(
+                    conn, article_id, item.title, origin, now_text
+                )
             else:
                 article_id = existing["id"]
-                conn.execute(
-                    """
-                    UPDATE articles SET
-                      last_seen = ?,
-                      -- Titular guardado con antetítulo delante (antes de
-                      -- separarlo en fetcher): se cambia por el limpio.
-                      title = CASE
-                        WHEN length(title) > length(?) AND substr(title, -length(?)) = ?
-                        THEN ? ELSE title END,
-                      summary = COALESCE(summary, ?),
-                      image = COALESCE(image, ?),
-                      published_at = COALESCE(published_at, ?),
-                      author = COALESCE(author, ?)
-                    WHERE id = ?
-                    """,
-                    (
-                        now_text,
-                        item.title,
-                        item.title,
-                        item.title,
-                        item.title,
-                        item.summary,
-                        item.image,
-                        _iso(item.published_at) if item.published_at else None,
-                        item.author,
-                        article_id,
-                    ),
+                new_title = _record_title_version(
+                    conn, article_id, item.title, origin, now_text
                 )
+                if new_title is not None:
+                    conn.execute(
+                        """
+                        UPDATE articles SET
+                          last_seen = ?,
+                          title = ?,
+                          summary = COALESCE(summary, ?),
+                          image = COALESCE(image, ?),
+                          published_at = COALESCE(published_at, ?),
+                          author = COALESCE(author, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            now_text,
+                            new_title,
+                            item.summary,
+                            item.image,
+                            _iso(item.published_at)
+                            if item.published_at
+                            else None,
+                            item.author,
+                            article_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE articles SET
+                          last_seen = ?,
+                          -- Titular guardado con antetítulo delante (antes de
+                          -- separarlo en fetcher): se cambia por el limpio.
+                          title = CASE
+                            WHEN length(title) > length(?) AND substr(title, -length(?)) = ?
+                            THEN ? ELSE title END,
+                          summary = COALESCE(summary, ?),
+                          image = COALESCE(image, ?),
+                          published_at = COALESCE(published_at, ?),
+                          author = COALESCE(author, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            now_text,
+                            item.title,
+                            item.title,
+                            item.title,
+                            item.title,
+                            item.summary,
+                            item.image,
+                            _iso(item.published_at)
+                            if item.published_at
+                            else None,
+                            item.author,
+                            article_id,
+                        ),
+                    )
 
             if item.position is not None:
                 conn.execute(
@@ -901,6 +1308,77 @@ def get_snapshot(
     return _parse_dt(row["slot"]), _parse_dt(row["taken_at"]), stories
 
 
+def save_weekly_digest(
+    conn: sqlite3.Connection,
+    day: date,
+    created_at: datetime,
+    items: Sequence[dict],
+) -> int:
+    """Guarda el resumen semanal de un domingo; si ya existe, no lo toca."""
+    existing = conn.execute(
+        "SELECT id FROM weekly_digests WHERE day = ?", (day.isoformat(),)
+    ).fetchone()
+    if existing is not None:
+        return existing["id"]
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO weekly_digests (day, created_at, items)
+            VALUES (?, ?, ?)
+            """,
+            (
+                day.isoformat(),
+                _iso(created_at),
+                json.dumps(items, ensure_ascii=False),
+            ),
+        )
+    return cursor.lastrowid
+
+
+def weekly_days(conn: sqlite3.Connection) -> list[dict]:
+    """Días con resumen semanal, del más reciente al más antiguo."""
+    rows = conn.execute(
+        "SELECT day, created_at FROM weekly_digests ORDER BY day DESC"
+    ).fetchall()
+    return [
+        {
+            "day": date.fromisoformat(row["day"]),
+            "created_at": _parse_dt(row["created_at"]),
+        }
+        for row in rows
+    ]
+
+
+def latest_weekly_digest(conn: sqlite3.Connection) -> dict | None:
+    """Último resumen semanal, con sus elementos, o `None` si no hay."""
+    row = conn.execute(
+        "SELECT day, created_at, items FROM weekly_digests "
+        "ORDER BY day DESC LIMIT 1"
+    ).fetchone()
+    return _weekly_digest(row)
+
+
+def weekly_digest_for_day(
+    conn: sqlite3.Connection, day: date
+) -> dict | None:
+    """Resumen semanal de un día concreto, o `None` si no existe."""
+    row = conn.execute(
+        "SELECT day, created_at, items FROM weekly_digests WHERE day = ?",
+        (day.isoformat(),),
+    ).fetchone()
+    return _weekly_digest(row)
+
+
+def _weekly_digest(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    return {
+        "day": date.fromisoformat(row["day"]),
+        "created_at": _parse_dt(row["created_at"]),
+        "items": json.loads(row["items"]),
+    }
+
+
 def articles_missing_page_meta(
     conn: sqlite3.Connection, limit: int
 ) -> list[models.Article]:
@@ -1052,7 +1530,13 @@ def recent_stories(conn: sqlite3.Connection, since: datetime) -> list[models.Sto
     """Historias actualizadas desde una fecha."""
     rows = conn.execute(
         f"""
-        SELECT {_STORY_COLUMNS} FROM stories
+        SELECT {_STORY_COLUMNS},
+               (SELECT a.topic FROM articles a
+                WHERE a.story_id = stories.id AND a.topic IS NOT NULL
+                GROUP BY a.topic
+                ORDER BY COUNT(*) DESC, a.topic
+                LIMIT 1) AS topic
+        FROM stories
         WHERE updated_at >= ?
         ORDER BY updated_at DESC, id DESC
         """,
@@ -1064,6 +1548,7 @@ def recent_stories(conn: sqlite3.Connection, since: datetime) -> list[models.Sto
             title=row["title"],
             centroid=models.blob_to_vec(row["centroid"]),
             updated_at=_parse_dt(row["updated_at"]),
+            topic=row["topic"],
         )
         for row in rows
     ]
@@ -1169,6 +1654,151 @@ def story_headlines(
     return headlines
 
 
+def headline_candidates(
+    conn: sqlite3.Connection, since: datetime, min_sources: int
+) -> list[models.HeadlineCandidate]:
+    """Historias recientes con medios suficientes y sus titulares por medio."""
+    rows = conn.execute(
+        f"""
+        SELECT {_STORY_COLUMNS},
+               (SELECT COUNT(DISTINCT a.source_id) FROM articles a
+                WHERE a.story_id = stories.id) AS n_sources
+        FROM stories
+        WHERE updated_at >= ?
+        ORDER BY updated_at DESC, id DESC
+        """,
+        (_iso(since),),
+    ).fetchall()
+    rows = [
+        row for row in rows if row["n_sources"] >= min_sources
+    ]
+    if not rows:
+        return []
+
+    grouped = _headline_sources(conn, [row["id"] for row in rows])
+    return [
+        models.HeadlineCandidate(
+            id=row["id"],
+            n_sources=row["n_sources"],
+            gen_title=row["gen_title"],
+            gen_title_at=_parse_dt(row["gen_title_at"]),
+            gen_title_sources=row["gen_title_sources"],
+            gen_title_facts=tuple(
+                json.loads(row["gen_title_facts"])
+                if row["gen_title_facts"] is not None
+                else ()
+            ),
+            gen_title_tried_at=_parse_dt(row["gen_title_tried_at"]),
+            sources=tuple(grouped.get(row["id"], ())),
+        )
+        for row in rows
+    ]
+
+
+def _headline_sources(
+    conn: sqlite3.Connection, story_ids: Sequence[int]
+) -> dict[int, list[models.HeadlineSource]]:
+    """Un titular por medio, el de mejor posición de la última portada."""
+    articles_by_story: dict[int, list[models.Article]] = {
+        story_id: [] for story_id in story_ids
+    }
+    for chunk in _chunks(story_ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT {_ARTICLE_COLUMNS_LIGHT} FROM articles
+            WHERE story_id IN ({placeholders})
+            ORDER BY story_id, first_seen, id
+            """,
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            articles_by_story[row["story_id"]].append(_article(row))
+
+    articles = [
+        article
+        for story_id in story_ids
+        for article in articles_by_story[story_id]
+    ]
+    latest_ok = _latest_ok_fetch_ids(
+        conn, {article.source_id for article in articles}
+    )
+    appearances = _appearance_rows(
+        conn,
+        {article.id: latest_ok.get(article.source_id) for article in articles},
+    )
+    names = _source_names(conn, {article.source_id for article in articles})
+
+    best: dict[tuple[int, str], tuple[tuple, models.Article]] = {}
+    for story_id in story_ids:
+        for article in articles_by_story[story_id]:
+            position = (appearances.get(article.id) or (None, None))[0]
+            key = (
+                position is None,
+                position if position is not None else 0,
+                article.first_seen,
+                article.id,
+            )
+            current = best.get((story_id, article.source_id))
+            if current is None or key < current[0]:
+                best[(story_id, article.source_id)] = (key, article)
+
+    grouped: dict[int, list[tuple[tuple, models.Article]]] = {}
+    for (story_id, _source_id), (key, article) in best.items():
+        grouped.setdefault(story_id, []).append((key, article))
+    result: dict[int, list[models.HeadlineSource]] = {}
+    for story_id, entries in grouped.items():
+        entries.sort(key=lambda item: item[0])
+        result[story_id] = [
+            models.HeadlineSource(
+                source_id=article.source_id,
+                source_name=names.get(article.source_id, article.source_id),
+                title=article.title,
+            )
+            for _key, article in entries
+        ]
+    return result
+
+
+def save_generated_title(
+    conn: sqlite3.Connection,
+    story_id: int,
+    title: str,
+    now: datetime,
+    n_sources: int,
+    facts: Sequence[str],
+) -> None:
+    """Guarda el titular generado y marca el intento como correcto."""
+    with conn:
+        conn.execute(
+            """
+            UPDATE stories
+            SET gen_title = ?, gen_title_at = ?, gen_title_sources = ?,
+                gen_title_facts = ?, gen_title_tried_at = ?
+            WHERE id = ?
+            """,
+            (
+                title,
+                _iso(now),
+                n_sources,
+                json.dumps(list(facts), ensure_ascii=False),
+                _iso(now),
+                story_id,
+            ),
+        )
+
+
+def mark_headline_tried(
+    conn: sqlite3.Connection, story_id: int, now: datetime
+) -> None:
+    """Anota un intento fallido para no repetirlo hasta pasar el intervalo."""
+    with conn:
+        conn.execute(
+            "UPDATE stories SET gen_title_tried_at = ? WHERE id = ?",
+            (_iso(now), story_id),
+        )
+
+
 def merge_rejections(conn: sqlite3.Connection) -> set[tuple[int, int]]:
     """Pares de historias que DeepSeek ya descartó como duplicadas."""
     rows = conn.execute(
@@ -1240,8 +1870,13 @@ def stories_for_feed(
     since: datetime,
     categories: set[str] | None,
     story_ids: set[int] | None,
+    with_embeddings: bool = True,
 ) -> list[models.StoryBundle]:
-    """Historias recientes, filtradas por categoría y por ids."""
+    """Historias recientes, filtradas por categoría y por ids.
+
+    Con `with_embeddings=False` los artículos llegan sin vector, que es lo
+    más caro de leer; solo lo necesitan el interés y Opinión.
+    """
     conditions = ["updated_at >= ?"]
     params: list[object] = [_iso(since)]
 
@@ -1278,7 +1913,7 @@ def stories_for_feed(
         """,
         params,
     ).fetchall()
-    return [_build_bundle(conn, row) for row in rows]
+    return _build_bundles(conn, rows, with_embeddings)
 
 
 def story_detail(conn: sqlite3.Connection, story_id: int) -> models.StoryBundle:
@@ -1288,7 +1923,7 @@ def story_detail(conn: sqlite3.Connection, story_id: int) -> models.StoryBundle:
     ).fetchone()
     if row is None:
         raise KeyError(f"Historia {story_id} no existe")
-    return _build_bundle(conn, row)
+    return _build_bundles(conn, [row])[0]
 
 
 def opinion_candidates(
@@ -1309,7 +1944,9 @@ def opinion_candidates(
         FROM articles ar
         JOIN sources s ON s.id = ar.source_id
         LEFT JOIN appearances a ON a.article_id = ar.id
-        LEFT JOIN fetches f ON f.id = a.fetch_id
+        LEFT JOIN (
+          SELECT id, ts, ok FROM fetches WHERE ts >= ?
+        ) f ON f.id = a.fetch_id
         WHERE ar.first_seen >= ?
           AND s.enabled = 1
           AND (
@@ -1320,7 +1957,7 @@ def opinion_candidates(
         GROUP BY ar.id
         ORDER BY ar.first_seen DESC, ar.id DESC
         """,
-        (_iso(since), _iso(since)),
+        (_iso(since), _iso(since), _iso(since)),
     ).fetchall()
     return [(_article(row), row["best_position"]) for row in rows]
 
@@ -1393,14 +2030,67 @@ def pending_count(conn: sqlite3.Connection) -> int:
     return row["n"]
 
 
-def purge(conn: sqlite3.Connection, before: datetime) -> int:
+def record_cycle(
+    conn: sqlite3.Connection,
+    *,
+    started: datetime,
+    finished: datetime,
+    fetched: int,
+    failed: int,
+    new_articles: int,
+    tagged: int,
+    tag_failed: int,
+    new_stories: int,
+    joined: int,
+    asked_ai: int,
+    view_matches: int,
+    digest: bool,
+    purged: int,
+    errors: Sequence[str],
+) -> int:
+    """Guarda un ciclo con actividad en el historial del monitor."""
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO cycles
+              (started, finished, fetched, failed, new_articles, tagged,
+               tag_failed, new_stories, joined, asked_ai, view_matches,
+               digest, purged, errors)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                _iso(started),
+                _iso(finished),
+                fetched,
+                failed,
+                new_articles,
+                tagged,
+                tag_failed,
+                new_stories,
+                joined,
+                asked_ai,
+                view_matches,
+                1 if digest else 0,
+                purged,
+                json.dumps(list(errors), ensure_ascii=False),
+            ),
+        )
+    return cursor.lastrowid
+
+
+def purge(
+    conn: sqlite3.Connection,
+    before: datetime,
+    cycles_before: datetime | None = None,
+) -> int:
     """Vacía el vector de los artículos antiguos y devuelve cuántos vació.
 
     Los artículos, historias, apariencias y recogidas se conservan: la
     hemeroteca es también el archivo de portadas. El vector solo se usa para
     agrupar (ventana de horas) y calcular el interés (ventana de 60 días), así
     que a partir de ahí se tira para ahorrar sus ~16 KB por artículo. El
-    consumo de IA de más de 400 días sí se borra.
+    consumo de IA de más de 400 días sí se borra. Con `cycles_before` se borran
+    también los ciclos del monitor anteriores a esa fecha.
     """
     before_text = _iso(before)
     usage_cutoff = _iso(
@@ -1416,6 +2106,11 @@ def purge(conn: sqlite3.Connection, before: datetime) -> int:
         )
         cleared = cursor.rowcount
         conn.execute("DELETE FROM ai_usage WHERE ts < ?", (usage_cutoff,))
+        if cycles_before is not None:
+            conn.execute(
+                "DELETE FROM cycles WHERE started < ?",
+                (_iso(cycles_before),),
+            )
     return cleared
 
 
@@ -1532,6 +2227,8 @@ def _source_row(row: sqlite3.Row) -> models.SourceRow:
         cadence_min=row["cadence_min"],
         origin=row["origin"],
         removed=bool(row["removed"]),
+        proxy_mode=row["proxy_mode"],
+        ideology=row["ideology"],
     )
 
 
@@ -1562,85 +2259,174 @@ def _article(row: sqlite3.Row) -> models.Article:
     )
 
 
-def _build_bundle(
-    conn: sqlite3.Connection, story: sqlite3.Row
-) -> models.StoryBundle:
-    rows = conn.execute(
-        f"""
-        SELECT {_ARTICLE_COLUMNS} FROM articles
-        WHERE story_id = ?
-        ORDER BY first_seen ASC, id ASC
-        """,
-        (story["id"],),
-    ).fetchall()
-    articles = [_article(row) for row in rows]
+def _build_bundles(
+    conn: sqlite3.Connection,
+    stories: Sequence[sqlite3.Row],
+    with_embeddings: bool = True,
+) -> list[models.StoryBundle]:
+    """Monta varias historias con un número fijo de consultas."""
+    if not stories:
+        return []
 
-    latest_ok: dict[str, int | None] = {}
-    appearances: dict[int, models.Appearance] = {}
-    for article in articles:
-        if article.source_id not in latest_ok:
-            latest_ok[article.source_id] = _latest_ok_fetch_id(
-                conn, article.source_id
-            )
-        fetch_id = latest_ok[article.source_id]
-        if fetch_id is None:
-            continue
-        appearance = conn.execute(
-            """
-            SELECT position, heading_level FROM appearances
-            WHERE fetch_id = ? AND article_id = ?
+    story_ids = [story["id"] for story in stories]
+    articles_by_story: dict[int, list[models.Article]] = {
+        story_id: [] for story_id in story_ids
+    }
+    columns = _ARTICLE_COLUMNS if with_embeddings else _ARTICLE_COLUMNS_LIGHT
+    for chunk in _chunks(story_ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT {columns} FROM articles
+            WHERE story_id IN ({placeholders})
+            ORDER BY story_id, first_seen, id
             """,
-            (fetch_id, article.id),
-        ).fetchone()
-        if appearance is not None:
-            appearances[article.id] = models.Appearance(
-                article_id=article.id,
-                source_id=article.source_id,
-                position=appearance["position"],
-                heading_level=appearance["heading_level"],
-            )
-
-    articles.sort(key=lambda article: _feed_sort_key(article, appearances))
-    ordered_appearances = tuple(
-        appearances[article.id]
-        for article in articles
-        if article.id in appearances
-    )
-
-    source_ids = {article.source_id for article in articles}
-    source_names: dict[str, str] = {}
-    if source_ids:
-        placeholders = ", ".join("?" for _ in source_ids)
-        name_rows = conn.execute(
-            f"SELECT id, name FROM sources WHERE id IN ({placeholders})",
-            tuple(source_ids),
+            tuple(chunk),
         ).fetchall()
-        source_names = {row["id"]: row["name"] for row in name_rows}
+        for row in rows:
+            articles_by_story[row["story_id"]].append(_article(row))
 
-    title = articles[0].title if articles else story["title"]
-    return models.StoryBundle(
-        id=story["id"],
-        title=title,
-        first_seen=_parse_dt(story["first_seen"]),
-        updated_at=_parse_dt(story["updated_at"]),
-        articles=tuple(articles),
-        appearances=ordered_appearances,
-        source_names=source_names,
+    articles = [
+        article
+        for story_id in story_ids
+        for article in articles_by_story[story_id]
+    ]
+    latest_ok = _latest_ok_fetch_ids(
+        conn, {article.source_id for article in articles}
     )
+    appearance_rows = _appearance_rows(
+        conn,
+        {article.id: latest_ok.get(article.source_id) for article in articles},
+    )
+    names = _source_names(conn, {article.source_id for article in articles})
+    article_by_id = {article.id: article for article in articles}
+    appearances = {
+        article_id: models.Appearance(
+            article_id=article_id,
+            source_id=article_by_id[article_id].source_id,
+            position=position,
+            heading_level=heading_level,
+        )
+        for article_id, (position, heading_level) in appearance_rows.items()
+    }
+
+    bundles: list[models.StoryBundle] = []
+    for story in stories:
+        story_articles = sorted(
+            articles_by_story[story["id"]],
+            key=lambda article: _feed_sort_key(article, appearances),
+        )
+        source_names = {
+            source_id: names[source_id]
+            for source_id in {article.source_id for article in story_articles}
+            if source_id in names
+        }
+        bundles.append(
+            models.StoryBundle(
+                id=story["id"],
+                title=story_articles[0].title
+                if story_articles
+                else story["title"],
+                first_seen=_parse_dt(story["first_seen"]),
+                updated_at=_parse_dt(story["updated_at"]),
+                articles=tuple(story_articles),
+                appearances=tuple(
+                    appearances[article.id]
+                    for article in story_articles
+                    if article.id in appearances
+                ),
+                source_names=source_names,
+                generated_title=story["gen_title"],
+                generated_at=_parse_dt(story["gen_title_at"]),
+            )
+        )
+    return bundles
 
 
-def _latest_ok_fetch_id(
-    conn: sqlite3.Connection, source_id: str
-) -> int | None:
-    row = conn.execute(
-        """
-        SELECT id FROM fetches
-        WHERE source_id = ? AND ok = 1
-        ORDER BY ts DESC, id DESC LIMIT 1
-        """,
-        (source_id,),
-    ).fetchone()
-    return row["id"] if row is not None else None
+def _appearance_rows(
+    conn: sqlite3.Connection, expected_fetch: dict[int, int | None]
+) -> dict[int, tuple[int | None, int | None]]:
+    """Posición y nivel de cada artículo en el último fetch correcto de su medio."""
+    wanted = {
+        article_id: fetch_id
+        for article_id, fetch_id in expected_fetch.items()
+        if fetch_id is not None
+    }
+    if not wanted:
+        return {}
+
+    fetch_ids = list({fetch_id for fetch_id in wanted.values()})
+    result: dict[int, tuple[int | None, int | None]] = {}
+    # Dos listas IN en la misma consulta: cada una, como mucho, medio tramo.
+    half = _BATCH_SIZE // 2
+    for article_chunk in _chunks(list(wanted), half):
+        article_placeholders = ", ".join("?" for _ in article_chunk)
+        for fetch_chunk in _chunks(fetch_ids, half):
+            fetch_placeholders = ", ".join("?" for _ in fetch_chunk)
+            rows = conn.execute(
+                f"""
+                SELECT fetch_id, article_id, position, heading_level
+                FROM appearances
+                WHERE article_id IN ({article_placeholders})
+                  AND fetch_id IN ({fetch_placeholders})
+                """,
+                tuple(article_chunk) + tuple(fetch_chunk),
+            ).fetchall()
+            for row in rows:
+                if wanted[row["article_id"]] != row["fetch_id"]:
+                    continue
+                result[row["article_id"]] = (
+                    row["position"],
+                    row["heading_level"],
+                )
+    return result
+
+
+def _latest_ok_fetch_ids(
+    conn: sqlite3.Connection, source_ids: set[str]
+) -> dict[str, int]:
+    """Último fetch correcto de cada medio, con una consulta por tramo."""
+    result: dict[str, int] = {}
+    for chunk in _chunks(sorted(source_ids)):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT f.source_id, f.id
+            FROM fetches f
+            WHERE f.source_id IN ({placeholders})
+              AND f.id = (
+                SELECT f2.id FROM fetches f2
+                WHERE f2.source_id = f.source_id AND f2.ok = 1
+                ORDER BY f2.ts DESC, f2.id DESC LIMIT 1
+              )
+            """,
+            tuple(chunk),
+        ).fetchall()
+        result.update({row["source_id"]: row["id"] for row in rows})
+    return result
+
+
+def _source_names(
+    conn: sqlite3.Connection, source_ids: set[str]
+) -> dict[str, str]:
+    """Nombres de los medios pedidos, con una consulta por tramo."""
+    result: dict[str, str] = {}
+    for chunk in _chunks(sorted(source_ids)):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT id, name FROM sources WHERE id IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        result.update({row["id"]: row["name"] for row in rows})
+    return result
+
+
+def _chunks(values: Sequence, size: int = _BATCH_SIZE) -> list[list]:
+    """Trocea una secuencia para no pasar el tope de variables de SQLite."""
+    return [
+        list(values[index : index + size])
+        for index in range(0, len(values), size)
+    ]
 
 
 def _feed_sort_key(

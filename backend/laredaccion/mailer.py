@@ -168,6 +168,29 @@ def send_test(smtp: SmtpSettings | None, to: str) -> str | None:
     return None
 
 
+def send_alert(
+    smtp: SmtpSettings | None,
+    recipients: list[str],
+    subject: str,
+    body: str,
+) -> str | None:
+    """Manda un aviso de estado; devuelve `None` si salió o el motivo."""
+    if smtp is None or not smtp.host:
+        return _NOT_CONFIGURED
+    if not recipients:
+        return "No hay administradores con correo"
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = smtp.sender or smtp.user or smtp.host
+    message["To"] = ", ".join(recipients)
+    message.set_content(body)
+    try:
+        _send(smtp, message)
+    except Exception as exc:  # el correo nunca debe tumbar el ciclo
+        return _reason(exc)
+    return None
+
+
 def _message(
     smtp: SmtpSettings, to: str, username: str, link: str
 ) -> EmailMessage:

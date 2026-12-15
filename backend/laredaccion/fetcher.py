@@ -18,7 +18,7 @@ import feedparser
 import httpx
 from bs4 import BeautifulSoup, NavigableString
 
-from laredaccion import netguard
+from laredaccion import netguard, proxy
 from laredaccion.models import FetchOutcome, RawItem, SourceRow
 
 _LOGGER = logging.getLogger(__name__)
@@ -81,6 +81,19 @@ class PageMeta(NamedTuple):
 
     author: str | None
     image: str | None
+    via_proxy: bool = False
+    proxy_error: str | None = None
+
+
+class _RouteResult(NamedTuple):
+    """Resultado de una descarga que puede pasar por el proxy."""
+
+    response: httpx.Response | None
+    reason: str | None
+    via_proxy: bool = False
+    direct_ok: bool = False
+    direct_blocked: bool = False
+    proxy_error: str | None = None
 
 
 def _collapsed(text: str) -> str:
@@ -231,6 +244,7 @@ def parse_rss(xml: bytes, source_id: str) -> list[RawItem]:
                 position=None,
                 heading_level=None,
                 author=_entry_author(entry),
+                origin="rss",
             )
         )
 
@@ -358,6 +372,7 @@ def parse_home(
                 published_at=None,
                 position=len(items),
                 heading_level=heading_level,
+                origin="home",
             )
         )
 
@@ -395,15 +410,28 @@ def merge_items(home: Sequence[RawItem], rss: Sequence[RawItem]) -> list[RawItem
     return merged
 
 
-def fetch_page_meta(client: netguard.SafeClient, url: str) -> PageMeta:
+def fetch_page_meta(
+    client: netguard.SafeClient,
+    url: str,
+    plan: proxy.ProxyPlan | None = None,
+) -> PageMeta:
     """Descarga la página del artículo y devuelve su firma e imagen.
 
     No lanza por red ni por HTML: si no hay un dato, deja el motivo en el log.
+    Con `plan`, la página sigue el modo de proxy de su medio.
     """
-    response, reason = _fetch(client, url)
-    if response is None:
-        _LOGGER.warning("No se pudo leer la página de %s: %s", url, reason)
-        return PageMeta(None, None)
+    result = _routed_fetch(client, url, plan)
+    if result.response is None:
+        _LOGGER.warning(
+            "No se pudo leer la página de %s: %s", url, result.reason
+        )
+        return PageMeta(
+            None,
+            None,
+            result.via_proxy or result.proxy_error is not None,
+            result.proxy_error,
+        )
+    response = result.response
     try:
         soup = BeautifulSoup(response.content, "lxml")
         author = _join_authors(_html_authors(soup), _MAX_AUTHORS)
@@ -414,12 +442,12 @@ def fetch_page_meta(client: netguard.SafeClient, url: str) -> PageMeta:
             url,
             _failure_reason(exc),
         )
-        return PageMeta(None, None)
+        return PageMeta(None, None, result.via_proxy)
     if author is None:
         _LOGGER.info("Sin firma en %s", url)
     if image is None:
         _LOGGER.info("Sin imagen en %s", url)
-    return PageMeta(author, image)
+    return PageMeta(author, image, result.via_proxy)
 
 
 def _html_authors(soup) -> list[str]:
@@ -622,37 +650,117 @@ def _fetch(
     return response, None
 
 
+def _routed_fetch(
+    client: netguard.SafeClient,
+    url: str,
+    plan: proxy.ProxyPlan | None,
+) -> _RouteResult:
+    """Descarga una URL aplicando el modo de proxy del medio."""
+    mode = plan.mode if plan is not None else "direct"
+    if mode == "always":
+        if plan is None or plan.proxy_client is None:
+            return _RouteResult(None, proxy.PROXY_REQUIRED_ERROR)
+        response, reason = _fetch(plan.proxy_client, url)
+        return _RouteResult(
+            response,
+            reason,
+            via_proxy=True,
+            proxy_error=reason if response is None else None,
+        )
+
+    if mode == "auto" and plan is not None and plan.stick:
+        response, reason = _fetch(plan.proxy_client, url)
+        return _RouteResult(
+            response,
+            reason,
+            via_proxy=True,
+            proxy_error=reason if response is None else None,
+        )
+
+    response, reason = _fetch(client, url)
+    if response is not None:
+        return _RouteResult(response, None, direct_ok=True)
+
+    blocked = proxy.is_blocking_or_network(reason)
+    if (
+        mode == "auto"
+        and plan is not None
+        and plan.proxy_client is not None
+        and blocked
+    ):
+        proxy_response, proxy_reason = _fetch(plan.proxy_client, url)
+        if proxy_response is not None:
+            return _RouteResult(
+                proxy_response,
+                f"directo: {reason}; por proxy",
+                via_proxy=True,
+                direct_blocked=True,
+            )
+        return _RouteResult(
+            None,
+            f"{reason}; por proxy: {proxy_reason}",
+            direct_blocked=True,
+            proxy_error=proxy_reason,
+        )
+    return _RouteResult(None, reason, direct_blocked=blocked)
+
+
 def _failure_reason(exc: Exception) -> str:
     message = str(exc)
     return message if message else type(exc).__name__
 
 
+def _warning(url: str, reason: str | None) -> str:
+    """Aviso de una vía fallida; el error de «siempre por proxy» va sin URL."""
+    if reason == proxy.PROXY_REQUIRED_ERROR:
+        return reason
+    return f"{url}: {reason}"
+
+
 def fetch_source(
-    source: SourceRow, client: netguard.SafeClient, min_title_len: int
+    source: SourceRow,
+    client: netguard.SafeClient,
+    min_title_len: int,
+    plan: proxy.ProxyPlan | None = None,
 ) -> FetchOutcome:
     """Descarga las vías de una fuente y combina sus titulares."""
     warnings: list[str] = []
     rss_items: list[RawItem] = []
     home_items: list[RawItem] = []
+    via_proxy = False
+    direct_ok = False
+    direct_blocked = False
+
+    def fetch(url: str) -> _RouteResult:
+        nonlocal via_proxy, direct_ok, direct_blocked
+        result = _routed_fetch(client, url, plan)
+        via_proxy = via_proxy or result.via_proxy
+        direct_ok = direct_ok or result.direct_ok
+        direct_blocked = direct_blocked or result.direct_blocked
+        return result
 
     for url in source.rss_urls:
-        response, reason = _fetch(client, url)
-        if response is None:
-            warnings.append(f"{url}: {reason}")
+        result = fetch(url)
+        if result.response is None:
+            warnings.append(_warning(url, result.reason))
             continue
+        if result.reason:
+            warnings.append(result.reason)
         try:
-            rss_items.extend(parse_rss(response.content, source.id))
+            rss_items.extend(parse_rss(result.response.content, source.id))
         except Exception as exc:
             warnings.append(f"{url}: {_failure_reason(exc)}")
 
     if source.scrape_home:
-        response, reason = _fetch(client, source.home_url)
-        if response is None:
-            warnings.append(f"{source.home_url}: {reason}")
+        result = fetch(source.home_url)
+        if result.response is None:
+            warnings.append(_warning(source.home_url, result.reason))
         else:
+            if result.reason:
+                warnings.append(result.reason)
             try:
                 home_items = parse_home(
-                    response.content,
+                    result.response.content,
                     source.home_url,
                     source.id,
                     source.selector,
@@ -667,10 +775,16 @@ def fetch_source(
             ok=True,
             error="; ".join(warnings) if warnings else None,
             items=tuple(items),
+            via_proxy=via_proxy,
+            direct_ok=direct_ok,
+            direct_blocked=direct_blocked,
         )
 
     return FetchOutcome(
         ok=False,
         error="; ".join(warnings) if warnings else "Sin titulares",
         items=(),
+        via_proxy=via_proxy,
+        direct_ok=direct_ok,
+        direct_blocked=direct_blocked,
     )

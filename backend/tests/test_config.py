@@ -244,9 +244,19 @@ def test_apply_overrides_con_settings_to_dict_es_idempotente():
         "feed_window_hours",
         "opinion_window_hours",
         "opinion_per_source_max",
-        "author_fetch_max",
-        "generic_image_min_articles",
-    }
+                "author_fetch_max",
+                "generic_image_min_articles",
+                "alerts_email",
+                "x_post_digest",
+                "x_post_weekly",
+                "headline_min_sources",
+                "headline_min_interval_min",
+                "headline_regen_growth",
+                "headline_max_per_cycle",
+                "headline_batch_size",
+                "headline_max_words",
+                "public_api_rate_per_hour",
+            }
 
 
 # Criterio 10
@@ -283,7 +293,7 @@ def test_id_de_fuente_con_caracteres_no_validos_lanza_config_error(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Campos obligatorios de las fuentes
+# Hallazgo 1: campos obligatorios de las fuentes
 FUENTE_BASE = {
     "id": "abc",
     "name": "ABC",
@@ -311,20 +321,20 @@ def test_fuente_que_no_es_mapa_lanza_config_error(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Pesos con forma o tipos inválidos
+# Hallazgo 2: pesos con forma o tipos inválidos
 @pytest.mark.parametrize("pesos", [5, {"interest": "a"}])
 def test_apply_overrides_rechaza_pesos_invalidos(pesos):
     with pytest.raises(config.ConfigError):
         config.apply_overrides(config.Settings(), {"weights": pesos})
 
 
-# El campo profile_text no es texto
+# Hallazgo 3: profile_text no es texto
 def test_apply_overrides_rechaza_profile_text_no_texto():
     with pytest.raises(config.ConfigError, match="profile_text"):
         config.apply_overrides(config.Settings(), {"profile_text": 5})
 
 
-# Tipos de ai/cluster/interest/views y orden de umbrales
+# Hallazgo 4: tipos de ai/cluster/interest/views y orden de umbrales
 @pytest.mark.parametrize(
     "seccion,campo,valor",
     [
@@ -371,7 +381,7 @@ def test_views_rechaza_candidate_threshold_mayor_que_accept_threshold(tmp_path):
         config.load_config(config_dir, AI_KEY)
 
 
-# Variables de entorno y claves desconocidas
+# Hallazgo 5: variables de entorno y claves desconocidas
 def test_port_por_defecto_es_8098(tmp_path):
     cfg = config.load_config(_write_config(tmp_path), AI_KEY)
 
@@ -565,4 +575,27 @@ def test_snapshot_no_se_configura_desde_la_api():
     with pytest.raises(config.ConfigError, match="Ajuste desconocido"):
         config.apply_overrides(
             config.Settings(), {"snapshot_hours": [2, 8]}
+        )
+
+
+def test_collection_disabled_por_variable(tmp_path):
+    """La recogida está encendida por defecto y se apaga con LAREDACCION_COLLECTION_DISABLED=1."""
+    config_dir = _write_config(tmp_path)
+    assert config.load_config(config_dir, {}).collection_disabled is False
+    apagada = config.load_config(config_dir, {"LAREDACCION_COLLECTION_DISABLED": "1"})
+    assert apagada.collection_disabled is True
+
+
+def test_los_informes_en_x_se_activan_y_validan():
+    settings = config.apply_overrides(
+        config.Settings(), {"x_post_digest": True, "x_post_weekly": True}
+    )
+
+    assert settings.x_post_digest is True
+    assert settings.x_post_weekly is True
+    assert config.settings_to_dict(settings)["x_post_digest"] is True
+
+    with pytest.raises(config.ConfigError):
+        config.apply_overrides(
+            config.Settings(), {"x_post_digest": "sí"}
         )

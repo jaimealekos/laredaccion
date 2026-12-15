@@ -7,7 +7,9 @@ a partir de las historias guardadas.
 
 import math
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 from . import interest, models, storage, userdata
@@ -24,6 +26,21 @@ _RECENT_THRESHOLD = 0.5
 _MAX_EXPLANATION_ITEMS = 5
 _DEFAULT_KIND = "otros"
 _SPORTS_TOPIC = "deportes"
+
+# Memoriza los montajes del feed dentro de una pasada de precalentado.
+_FEED_MEMO: ContextVar[
+    dict[tuple, list[models.StoryBundle]] | None
+] = ContextVar("feed_memo", default=None)
+
+
+@contextmanager
+def feed_memo() -> Iterator[None]:
+    """Comparte los montajes de `stories_for_feed` en la pasada actual."""
+    token = _FEED_MEMO.set({})
+    try:
+        yield
+    finally:
+        _FEED_MEMO.reset(token)
 
 
 class UnknownView(Exception):
@@ -84,21 +101,47 @@ def build_feed(
     offset: int,
     user_id: int | None = None,
     excluded: frozenset[str] = frozenset(),
+    with_embeddings: bool | None = None,
+    source_orders: Mapping[str, Sequence[str]] | None = None,
 ) -> list[models.RankedStory]:
     """Historias de una vista de una cuenta, puntuadas y paginadas.
 
+    Los vectores de los artículos solo se leen si la vista usa el interés,
+    salvo que `with_embeddings` lo fuerce (Opinión los necesita).
+
     `excluded` son los medios que esa cuenta ha apagado en su portada: se
     quitan sus artículos y apariencias de cada historia antes de puntuar.
+    `source_orders` decide qué artículo encabeza cada historia según su
+    categoría: las deportivas usan «deportes» y el resto «general».
     """
     categories, story_ids, use_interest = _feed_spec(conn, view_key, user_id)
     since = now - timedelta(hours=settings.feed_window_hours)
-    bundles = storage.stories_for_feed(conn, since, categories, story_ids)
+    if with_embeddings is None:
+        with_embeddings = use_interest
+    bundles = _stories_for_feed(
+        conn, since, categories, story_ids, with_embeddings
+    )
     bundles = [
         filtered
         for filtered in (
             _without_excluded(bundle, excluded) for bundle in bundles
         )
         if filtered is not None
+    ]
+    bundles = [
+        filtered
+        for filtered in (_without_opinion(bundle) for bundle in bundles)
+        if filtered is not None
+    ]
+    orders = source_orders or {}
+    bundles = [
+        apply_source_order(
+            bundle,
+            orders.get(
+                "deportes" if _is_sports(bundle) else "general", ()
+            ),
+        )
+        for bundle in bundles
     ]
     if view_key == "deportes":
         bundles = [bundle for bundle in bundles if _is_sports(bundle)]
@@ -107,17 +150,88 @@ def build_feed(
     return ranked[offset : offset + limit]
 
 
+def _stories_for_feed(
+    conn,
+    since: datetime,
+    categories: set[str] | None,
+    story_ids: set[int] | None,
+    with_embeddings: bool,
+) -> list[models.StoryBundle]:
+    """Llama a `stories_for_feed` una vez por argumentos dentro de una pasada."""
+    memo = _FEED_MEMO.get()
+    if memo is None:
+        return storage.stories_for_feed(
+            conn, since, categories, story_ids, with_embeddings
+        )
+    key = (
+        since,
+        None if categories is None else frozenset(categories),
+        None if story_ids is None else frozenset(story_ids),
+        with_embeddings,
+    )
+    if key not in memo:
+        memo[key] = storage.stories_for_feed(
+            conn, since, categories, story_ids, with_embeddings
+        )
+    return memo[key]
+
+
 def story_view(
     conn,
     settings: Settings,
     story_id: int,
     now: datetime,
     user_id: int | None = None,
+    source_orders: Mapping[str, Sequence[str]] | None = None,
 ) -> models.RankedStory:
-    """Historia concreta con su nota y explicación."""
+    """Historia concreta con su nota y explicación.
+
+    La categoría de la historia decide qué orden de medios se aplica.
+    """
     bundle = storage.story_detail(conn, story_id)
+    orders = source_orders or {}
+    bundle = apply_source_order(
+        bundle,
+        orders.get("deportes" if _is_sports(bundle) else "general", ()),
+    )
     profile = userdata.load_profile(conn, user_id)
     return rank([bundle], profile, settings, now, True)[0]
+
+
+def apply_source_order(
+    bundle: models.StoryBundle, order: tuple[str, ...]
+) -> models.StoryBundle:
+    """Reordena los artículos de una historia según los medios de la cuenta.
+
+    Los medios de `order` van primero en ese orden; los demás quedan detrás en
+    su orden anterior. El título pasa a ser el del primer artículo. Con un
+    orden vacío se devuelve la misma historia.
+    """
+    if not order:
+        return bundle
+    priority = {source_id: index for index, source_id in enumerate(order)}
+    articles = tuple(
+        sorted(
+            bundle.articles,
+            key=lambda article: priority.get(
+                article.source_id, len(order)
+            ),
+        )
+    )
+    if not articles:
+        return bundle
+    return models.StoryBundle(
+        id=bundle.id,
+        title=articles[0].title,
+        first_seen=bundle.first_seen,
+        updated_at=bundle.updated_at,
+        articles=articles,
+        appearances=bundle.appearances,
+        source_names=bundle.source_names,
+        source_times=bundle.source_times,
+        generated_title=bundle.generated_title,
+        generated_at=bundle.generated_at,
+    )
 
 
 def _without_excluded(
@@ -148,12 +262,58 @@ def _without_excluded(
             for appearance in bundle.appearances
             if appearance.source_id not in excluded
         ),
-        source_names={
-            source_id: name
-            for source_id, name in bundle.source_names.items()
-            if source_id not in excluded
-        },
+        # Nombres de todos los medios: el orden temporal puede incluir uno excluido.
+        source_names=bundle.source_names,
+        source_times=source_times(bundle),
+        generated_title=bundle.generated_title,
+        generated_at=bundle.generated_at,
     )
+
+
+def _without_opinion(
+    bundle: models.StoryBundle,
+) -> models.StoryBundle | None:
+    """Quita los artículos de opinión de una historia de noticias.
+
+    Una historia solo de opinión desaparece de la portada; si mezcla noticia y
+    opinión, se queda con las noticias. La sección Opinión no pasa por aquí.
+    """
+    articles = tuple(
+        article for article in bundle.articles if not models.is_opinion(article)
+    )
+    if len(articles) == len(bundle.articles):
+        return bundle
+    if not articles:
+        return None
+    keep_ids = {article.id for article in articles}
+    return models.StoryBundle(
+        id=bundle.id,
+        title=articles[0].title,
+        first_seen=bundle.first_seen,
+        updated_at=bundle.updated_at,
+        articles=articles,
+        appearances=tuple(
+            appearance
+            for appearance in bundle.appearances
+            if appearance.article_id in keep_ids
+        ),
+        source_names=bundle.source_names,
+        source_times=bundle.source_times,
+        generated_title=bundle.generated_title,
+        generated_at=bundle.generated_at,
+    )
+
+
+def source_times(bundle: models.StoryBundle) -> dict[str, datetime]:
+    """Hora de cada medio en la historia: su artículo más antiguo."""
+    if bundle.source_times is not None:
+        return dict(bundle.source_times)
+    times: dict[str, datetime] = {}
+    for item in bundle.articles:
+        previous = times.get(item.source_id)
+        if previous is None or item.first_seen < previous:
+            times[item.source_id] = item.first_seen
+    return times
 
 
 def _ranked_story(

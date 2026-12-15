@@ -5,6 +5,8 @@ import {
   adminPage,
   adminRedirect,
   discoveryCard,
+  loadMailAdmin,
+  loadSourcesAdmin,
   mailState,
   sourceFromDiscovery,
   sourceUrlInput,
@@ -14,19 +16,22 @@ test("adminPage reconoce las secciones y cae en Recogida y archivo", () => {
   assert.equal(adminPage(["admin"]), "recogida");
   assert.equal(adminPage(["admin", "periodicos"]), "periodicos");
   assert.equal(adminPage(["admin", "cuentas"]), "cuentas");
+  assert.equal(adminPage(["admin", "accesos"]), "accesos");
   assert.equal(adminPage(["admin", "correo"]), "correo");
+  assert.equal(adminPage(["admin", "proxy"]), "proxy");
   assert.equal(adminPage(["admin", "ia"]), "ia");
   assert.equal(adminPage(["admin", "consumo"]), "consumo");
-  assert.equal(adminPage(["admin", "estado"]), "estado");
+  assert.equal(adminPage(["admin", "estado"]), "recogida");
   assert.equal(adminPage(["admin", "otra"]), "recogida");
   assert.equal(adminPage(["ajustes"]), null);
   assert.equal(adminPage([]), null);
 });
 
-test("adminRedirect lleva las rutas viejas a Administración", () => {
+test("adminRedirect lleva las rutas viejas a Administración y Estado a su página", () => {
   assert.equal(adminRedirect(["consumo"]), "#/admin/consumo");
-  assert.equal(adminRedirect(["estado"]), "#/admin/estado");
   assert.equal(adminRedirect(["cuentas"]), "#/admin/cuentas");
+  assert.equal(adminRedirect(["admin", "estado"]), "#/estado");
+  assert.equal(adminRedirect(["estado"]), null);
   assert.equal(adminRedirect(["ajustes"]), null);
   assert.equal(adminRedirect([]), null);
 });
@@ -72,12 +77,14 @@ test("discoveryCard normaliza la muestra y las listas del descubrimiento", () =>
     scrape_home: true,
     notes: ["RSS: https://elsaltodiario.com/feed (34 artículos)"],
     sample: ["uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve"],
+    needs_proxy: true,
   });
 
   assert.equal(card.sample.length, 8);
   assert.equal(card.sample[7], "ocho");
   assert.deepEqual(card.notes, ["RSS: https://elsaltodiario.com/feed (34 artículos)"]);
   assert.equal(card.homeUrl, "https://elsaltodiario.com");
+  assert.equal(card.needsProxy, true);
   assert.deepEqual(discoveryCard(null), {
     id: "",
     name: "",
@@ -86,6 +93,7 @@ test("discoveryCard normaliza la muestra y las listas del descubrimiento", () =>
     scrapeHome: false,
     selector: null,
     notes: [],
+    needsProxy: false,
     sample: [],
   });
 });
@@ -111,4 +119,46 @@ test("sourceFromDiscovery compone el cuerpo de POST /sources", () => {
     scrape_home: true,
     selector: null,
   });
+});
+
+test("loadSourcesAdmin propaga el fallo del proxy en vez de ocultarlo", async () => {
+  const api = {
+    sources: async () => ({ items: [{ id: "medio" }] }),
+    proxy: async () => {
+      throw new Error("proxy caído");
+    },
+  };
+
+  await assert.rejects(() => loadSourcesAdmin(api), /proxy caído/);
+});
+
+test("loadSourcesAdmin une fuentes y proxy cuando ambos responden", async () => {
+  const proxy = { url: "https://proxy.example:8080", enabled: true };
+  const data = await loadSourcesAdmin({
+    sources: async () => ({ items: [{ id: "medio" }] }),
+    proxy: async () => proxy,
+  });
+
+  assert.deepEqual(data, { items: [{ id: "medio" }], proxy });
+});
+
+test("loadMailAdmin propaga el fallo de los ajustes en vez de ocultarlo", async () => {
+  const api = {
+    mail: async () => ({ configured: false }),
+    settings: async () => {
+      throw new Error("ajustes caídos");
+    },
+  };
+
+  await assert.rejects(() => loadMailAdmin(api), /ajustes caídos/);
+});
+
+test("loadMailAdmin une correo y ajustes cuando ambos responden", async () => {
+  const settings = { alerts_email: true };
+  const data = await loadMailAdmin({
+    mail: async () => ({ configured: false }),
+    settings: async () => settings,
+  });
+
+  assert.deepEqual(data, { mail: { configured: false }, settings });
 });

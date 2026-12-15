@@ -108,6 +108,28 @@ def test_decide_usa_los_umbrales_por_defecto():
     assert clusterer.decide(params.doubt_threshold, params) == "doubt"
 
 
+def test_un_tema_distinto_nunca_se_acepta_sin_preguntar_a_la_ia():
+    params = ClusterParams()
+    story = models.StoryRef(
+        id=1,
+        title="Historia",
+        centroid=_unit(1.0, 0.0),
+        updated_at=NOW,
+        topic="sucesos",
+    )
+    same_topic = models.Article(
+        id=1, source_id="uno", url="https://uno.example/1", title="Titular",
+        summary=None, section=None, image=None, published_at=None,
+        first_seen=NOW, last_seen=NOW, topic="sucesos", subtopic=None,
+        entities=(), kind="noticia", scope="espana",
+        embedding=_unit(1.0, 0.0), story_id=None,
+    )
+    other_topic = models.Article(**{**same_topic.__dict__, "topic": "deportes"})
+
+    assert clusterer.decide_for(same_topic, story, 0.95, params) == "same"
+    assert clusterer.decide_for(other_topic, story, 0.95, params) == "doubt"
+
+
 def test_build_same_prompt_numera_los_pares_desde_cero():
     first = models.Article(
         id=1,
@@ -144,9 +166,9 @@ def test_build_same_prompt_numera_los_pares_desde_cero():
     )
 
     assert "mismo hecho concreto" in system
-    assert "mismo tema general no basta" in system
-    assert "0. Titular: Titular uno | Historia: Historia A" in user
-    assert "1. Titular: Titular dos | Historia: Historia B" in user
+    assert "mismo protagonista" in system
+    assert "0. Titular (tema: sociedad): Titular uno | Historia: Historia A" in user
+    assert "1. Titular (tema: sociedad): Titular dos | Historia: Historia B" in user
     assert '"same"' in user
 
 
@@ -439,7 +461,7 @@ def test_merge_duplicates_no_pregunta_por_debajo_del_umbral(conn):
     )
     fake = FakeAI()
 
-    assert ClusterParams().merge_threshold == 0.85
+    assert ClusterParams().merge_threshold == 0.75
     assert clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW) == 0
     assert fake.calls == []
 
@@ -520,7 +542,10 @@ def test_el_dudoso_se_pregunta_con_varios_titulares_de_la_historia(conn):
 
     clusterer.cluster_pending(conn, fake, ClusterParams(), NOW + timedelta(minutes=10))
 
-    assert "0. Titular: Dos | Historia: Uno / Uno bis" in fake.calls[0]["user"]
+    assert (
+        "0. Titular (tema: sociedad): Dos | Historia (tema: sociedad): Uno / Uno bis"
+        in fake.calls[0]["user"]
+    )
 
 
 def test_la_fusion_se_pregunta_con_varios_titulares_de_cada_historia(conn):
@@ -538,3 +563,41 @@ def test_la_fusion_se_pregunta_con_varios_titulares_de_cada_historia(conn):
         "0. Historia A: Historia A / Otro de A | Historia B: Historia B"
         in fake.calls[0]["user"]
     )
+
+
+def test_un_tema_distinto_con_vector_identico_pasa_por_la_ia(conn):
+    first = _insert(conn, [("uno", _unit(1.0, 0.0), "Uno")])[0]
+    storage.create_story(conn, first)
+    other = _insert(
+        conn,
+        [("dos", _unit(1.0, 0.0), "Dos")],
+        now=NOW + timedelta(minutes=5),
+    )[0]
+    with conn:
+        conn.execute(
+            "UPDATE articles SET topic = 'deportes' WHERE id = ?", (other.id,)
+        )
+    fake = FakeAI([{"same": []}, {"same": []}])
+
+    clusterer.cluster_pending(
+        conn, fake, ClusterParams(), NOW + timedelta(minutes=5)
+    )
+
+    assert fake.calls, "el tema distinto debe preguntarse a la IA"
+    assert _story_count(conn) == 2
+
+
+def test_merge_duplicates_salta_una_historia_borrada_entre_medias(conn, monkeypatch):
+    first = _insert(conn, [("a", _unit(1.0, 0.0), "Uno")])[0]
+    second = _insert(
+        conn, [("b", _unit(1.0, 0.0), "Dos")], now=NOW + timedelta(minutes=1)
+    )[0]
+    storage.create_story(conn, first)
+    storage.create_story(conn, second)
+    fake = FakeAI([{"same": [0]}])
+
+    def borrada(conn_, keep_id, drop_id):
+        raise KeyError(f"Historia {drop_id} no existe")
+
+    monkeypatch.setattr(storage, "merge_stories", borrada)
+    assert clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW) == 0

@@ -35,3 +35,5 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6
 uvicorn==0.55.0
+twifork==2.5.0
+socksio==1.0.0

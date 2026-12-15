@@ -39,13 +39,22 @@ export function tabItems({ views = [], user = null, aiEnabled = true } = {}) {
 
   const right = [
     { kind: "page", page: "archivo", label: "Archivo" },
+    { kind: "page", page: "ranking", label: "Ranking" },
     { kind: "separator" },
     { kind: "page", page: "resumen", label: "Resumen" },
     { kind: "separator" },
+  ];
+
+  if (user?.is_admin) {
+    right.push({ kind: "page", page: "estado", label: "Estado" });
+    right.push({ kind: "separator" });
+  }
+
+  right.push(
     user
       ? { kind: "page", page: "ajustes", label: "Ajustes" }
       : { kind: "page", page: "entrar", label: "Entrar" },
-  ];
+  );
 
   return { left, right };
 }

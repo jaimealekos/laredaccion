@@ -3,10 +3,13 @@ import {
   adminPage,
   adminRedirect,
   discoveryCard,
+  loadMailAdmin,
+  loadSourcesAdmin,
   mailState,
   sourceFromDiscovery,
   sourceUrlInput,
   ADMIN_PAGES,
+  IDEOLOGY_OPTIONS,
   SOURCE_CATEGORIES,
 } from "./admin.js";
 import { accountState, inviteDate, passwordProblem } from "./accounts.js";
@@ -35,15 +38,87 @@ import {
   chartScale,
   renderBarChart,
 } from "./chart.js";
+import { compareEntries, compareHeading } from "./compare.js";
+import {
+  absentOnlyLabels,
+  coverageSummary,
+  titleVersions,
+} from "./coverage.js";
 import { digestDayLabel, digestSections } from "./digest.js";
+import {
+  displayHref,
+  displayTitle,
+  generatedTitle,
+  headlineUsageRows,
+  publicationOrder,
+  showsTitleChanged,
+} from "./headlines.js";
+import {
+  aiKindLabel,
+  correctToggleText,
+  durationText,
+  hourText,
+  lastCycleText,
+  levelText,
+  monitorUpdatedMarkup,
+  percentText,
+  renderHourlyBars,
+  renderTimeline,
+  showCorrectByDefault,
+  sizeText,
+  visibleSources,
+} from "./monitor.js";
 import { tabItems } from "./nav.js";
-import { isExcludedFromFeed, myPapersGroups, toggleExclusion } from "./papers.js";
+import {
+  weekHref,
+  weekRangeLabel,
+  weekTitle,
+  weeksNewestFirst,
+} from "./weekly.js";
+import {
+  botStatus,
+  credentialHint,
+  dailyLimitValue,
+  queueStatusClass,
+  queueStatusLabel,
+  xFormPayload,
+} from "./xbot.js";
+import {
+  ariaSort,
+  nextSort,
+  rankingHref,
+  rankingQuery,
+  sortRanking,
+} from "./ranking.js";
+import {
+  PROXY_MODES,
+  proxyMissingNote,
+  proxyPasswordState,
+  proxyTagText,
+  proxyTestText,
+  proxyUntilText,
+  proxyUrlInput,
+  timelineLegend,
+} from "./proxy.js";
+import {
+  activatePaper,
+  deactivatePaper,
+  isExcludedFromFeed,
+  movePaper,
+  myPapersGroups,
+} from "./papers.js";
 import { togglePinned } from "./pins.js";
+import {
+  apiExamples,
+  approvalNote,
+  requestProblem,
+  sortClients,
+  statusLabel,
+} from "./publicapi.js";
 import {
   bylineText,
   escapeHtml as esc,
   coverageHeadlines,
-  explanationText,
   isCoverageLabel,
   relativeTime,
   updatedText,
@@ -74,6 +149,10 @@ const state = {
   previousHash: null,
   currentHash: null,
   statusTimer: null,
+  monitorTimer: null,
+  monitorShowCorrect: null,
+  monitorOffline: false,
+  monitorGeneratedAt: null,
   confirmAction: null,
   confirmTrigger: null,
   confirmBusy: "Borrando…",
@@ -117,10 +196,18 @@ const confirmTitle = document.getElementById("confirm-title");
 const confirmText = document.getElementById("confirm-text");
 const confirmSubmit = document.getElementById("confirm-submit");
 const confirmCancel = document.getElementById("confirm-cancel");
+const compareDialog = document.getElementById("compare-dialog");
+const compareTitle = document.getElementById("compare-title");
+const compareList = document.getElementById("compare-list");
+const compareLink = document.getElementById("compare-link");
+const titleDialog = document.getElementById("title-dialog");
+const titleVersionsList = document.getElementById("title-versions");
 
 let routeToken = 0;
 let toastTimer = null;
 let dialogTrigger = null;
+let compareTrigger = null;
+let titleTrigger = null;
 const renderedStories = new Map();
 
 /* ---------- utilidades generales ---------- */
@@ -273,11 +360,6 @@ function money(value) {
   return `${formatNumber(value, 4)} $`;
 }
 
-function sumUsage(usage) {
-  if (!usage || typeof usage !== "object") return 0;
-  return Object.values(usage).reduce((total, value) => total + (Number(value) || 0), 0);
-}
-
 function spinner() {
   return '<span class="spinner" aria-hidden="true"></span>';
 }
@@ -357,6 +439,7 @@ function parseRoute() {
 // Cada cuánto se refresca «actualizado hace…» y cada cuánto se vuelve a pedir la sesión.
 const UPDATED_TICK_MS = 60_000;
 const SESSION_POLL_MS = 5 * 60_000;
+const MONITOR_REFRESH_MS = 60_000;
 
 function renderToday() {
   const today = document.getElementById("today");
@@ -426,7 +509,7 @@ function renderAiBanner() {
     banner.innerHTML = "";
     return;
   }
-  const link = state.user?.is_admin ? ' <a href="#/admin/estado">Ver estado</a>' : "";
+  const link = state.user?.is_admin ? ' <a href="#/estado">Ver estado</a>' : "";
   banner.innerHTML = `<div class="ai-banner"><div class="wrap">
     <p><strong>IA desactivada.</strong> Los titulares nuevos no se etiquetan ni se agrupan;
     no se pueden crear vistas y el resumen puede salir incompleto.${link}</p>
@@ -463,10 +546,11 @@ function activeRoute() {
   if (segments[0] === "v") return { view: decodeURIComponent(segments[1] ?? "") };
   if (segments[0] === "p") return { page: "papers" };
   if (segments[0] === "archivo") return { page: "archivo" };
-  if (["ajustes", "admin", "consumo", "estado", "cuentas"].includes(segments[0])) {
+  if (segments[0] === "ranking") return { page: "ranking" };
+  if (["ajustes", "admin", "consumo", "cuentas"].includes(segments[0])) {
     return { page: "ajustes" };
   }
-  if (["opinion", "resumen", "entrar", "invitacion"].includes(segments[0])) {
+  if (["api", "opinion", "resumen", "entrar", "invitacion", "estado"].includes(segments[0])) {
     return { page: segments[0] };
   }
   return {};
@@ -680,7 +764,59 @@ function kicker(article) {
 function chip(story, lead) {
   if ((story.n_sources ?? 0) < 2) return "";
   const names = (story.sources ?? []).map((source) => source.name).join(", ");
-  return `<a class="chip" href="#/historia/${story.id}" data-expand="${lead.id}" title="${esc(names)}">${story.n_sources} medios<span class="visually-hidden"> — comparar titulares</span></a>`;
+  return `<button type="button" class="chip" data-compare="${lead.id}" data-story="${story.id}" aria-haspopup="dialog" aria-controls="compare-dialog" title="${esc(names)}">${story.n_sources} medios<span class="visually-hidden"> — ver los medios</span></button>`;
+}
+
+function openCompareDialog(id, trigger, storyId) {
+  const story = renderedStories.get(String(id));
+  if (!story) {
+    if (storyId) location.hash = `#/historia/${storyId}`;
+    return;
+  }
+  compareTrigger = trigger instanceof HTMLElement ? trigger : null;
+  const entries = compareEntries(story);
+  compareTitle.textContent = compareHeading(entries.length);
+  compareList.innerHTML = entries
+    .map((entry) => {
+      const title = !entry.title
+        ? ""
+        : entry.url
+          ? `<a href="${esc(entry.url)}" target="_blank" rel="noopener">${esc(entry.title)}</a>`
+          : esc(entry.title);
+      return `<li>
+        <span class="compare-source">${esc(entry.source)}</span>
+        ${title ? `<p class="compare-headline">${title}</p>` : ""}
+      </li>`;
+    })
+    .join("");
+  compareLink.href = `#/historia/${story.id}`;
+  compareDialog.showModal();
+}
+
+function openTitleDialog(id, trigger) {
+  const story = renderedStories.get(String(id));
+  const versions = titleVersions(story?.lead);
+  if (versions.length === 0) return;
+  titleTrigger = trigger instanceof HTMLElement ? trigger : null;
+  const before = versions.filter((version) => !version.isCurrent);
+  const current = versions.find((version) => version.isCurrent);
+  const lines = (list) =>
+    list
+      .map(
+        (version) => `<li>
+          <time datetime="${esc(version.seenAt ?? "")}">${esc(formatClock(version.seenAt))}</time>
+          <span>${esc(version.title)}</span>
+        </li>`,
+      )
+      .join("");
+  titleVersionsList.innerHTML = `${
+    before.length
+      ? `<section><h3>Antes</h3><ol class="title-version-list">${lines(before)}</ol></section>`
+      : ""
+  }<section><h3>Ahora</h3><ol class="title-version-list">${lines(
+      current ? [current] : [],
+    )}</ol></section>`;
+  titleDialog.showModal();
 }
 
 function authorSuffix(article) {
@@ -703,6 +839,11 @@ function bylineHtml(article) {
   )}</span>${authorSuffix(article)}</span>`;
 }
 
+function titleChangedButton(lead) {
+  if (!lead?.title_changed) return "";
+  return `<button type="button" class="meta-button" data-title-dialog="${lead.id}" aria-haspopup="dialog" aria-controls="title-dialog">Titular modificado</button>`;
+}
+
 function metaRow(story, lead, nowMs = Date.now()) {
   const when = lead.first_seen || story.first_seen;
   const relative = relativeTime(when, nowMs);
@@ -710,8 +851,13 @@ function metaRow(story, lead, nowMs = Date.now()) {
     ${bylineHtml(lead)}
     ${when ? '<span class="meta-sep" aria-hidden="true">·</span>' : ""}
     ${when ? `<time datetime="${esc(when)}" title="${esc(formatDateTime(when))}">${esc(relative)}</time>` : ""}
+    ${showsTitleChanged(story) ? titleChangedButton(lead) : ""}
     ${chip(story, lead)}
   </div>`;
+}
+
+function storyTitle(story, className) {
+  return `<h2 class="${className}"><a href="${esc(displayHref(story))}">${esc(displayTitle(story))}</a></h2>`;
 }
 
 function coverageTip(story) {
@@ -725,13 +871,6 @@ function coverageTip(story) {
 function explanationLabel(item, story) {
   if (!isCoverageLabel(item.label)) return esc(item.label);
   return `<span class="why-cover" tabindex="0" aria-expanded="false">${esc(item.label)}</span>`;
-}
-
-function why(story) {
-  if (!explanationText(story.explanation)) return "";
-  const items = story.explanation.map((item) => explanationLabel(item, story)).join(" · ");
-  const tip = story.explanation.some((item) => isCoverageLabel(item.label)) ? coverageTip(story) : "";
-  return `<div class="why-wrap"><p class="why"><span class="why-label">Por qué:</span> ${items}</p>${tip}</div>`;
 }
 
 function fallbackAttributes(fallbacks) {
@@ -773,10 +912,9 @@ function renderOpening(story, nowMs = Date.now()) {
   return `<article class="opening${image ? " has-image" : ""}" data-article="${lead.id}">
     <div class="opening-text">
       ${kicker(lead)}
-      <h2 class="opening-title"><a href="${esc(lead.url)}" target="_blank" rel="noopener" data-open="${lead.id}">${esc(lead.title)}${externalHint()}</a></h2>
-      ${lead.summary ? `<p class="opening-summary">${esc(lead.summary)}</p>` : ""}
+      ${storyTitle(story, "opening-title")}
+      ${story.summary || lead.summary ? `<p class="opening-summary">${esc(story.summary || lead.summary)}</p>` : ""}
       ${metaRow(story, lead, nowMs)}
-      ${why(story)}
     </div>
     ${openingImage(image, lead.url, images.slice(1))}
     ${otherHeadlines(story)}
@@ -796,10 +934,9 @@ function renderCard(story, nowMs = Date.now()) {
   return `<article class="card" data-article="${lead.id}">
     ${cardImage(images[0] ?? null, lead.url, images.slice(1))}
     ${kicker(lead)}
-    <h2 class="card-title"><a href="${esc(lead.url)}" target="_blank" rel="noopener" data-open="${lead.id}">${esc(lead.title)}${externalHint()}</a></h2>
-    ${lead.summary ? `<p class="card-summary">${esc(lead.summary)}</p>` : ""}
+    ${storyTitle(story, "card-title")}
+    ${story.summary || lead.summary ? `<p class="card-summary">${esc(story.summary || lead.summary)}</p>` : ""}
     ${metaRow(story, lead, nowMs)}
-    ${why(story)}
   </article>`;
 }
 
@@ -887,7 +1024,7 @@ function emptyFeed(view) {
     return `<div class="empty"><p>Esta vista aún no tiene titulares. Se llena con lo publicado en los últimos 2 días y con lo que llegue en las próximas recogidas.</p></div>`;
   }
   const statusLink = state.user?.is_admin
-    ? '<p><a class="text-link" href="#/admin/estado">Ver estado</a></p>'
+    ? '<p><a class="text-link" href="#/estado">Ver estado</a></p>'
     : "";
   return `<div class="empty"><p>No hay historias en esta vista ahora mismo. Llegarán con la próxima recogida.</p>${statusLink}</div>`;
 }
@@ -1030,6 +1167,65 @@ function explanationRows(story) {
       .join("")}</div>`;
 }
 
+function coverageSection(story) {
+  const coverage = Array.isArray(story.coverage) ? story.coverage : [];
+  if (coverage.length === 0) return "";
+  const summary = coverageSummary(coverage);
+  const absentOnly = absentOnlyLabels(coverage);
+  const columns = coverage
+    .map((line) => {
+      const headlines = (line.present ?? [])
+        .map((present) => {
+          const article = (story.articles ?? []).find(
+            (item) => item.source_id === present.source_id,
+          );
+          if (!article) return "";
+          return `<li>
+            <span class="coverage-source">${esc(present.source_name)}</span>
+            <a class="coverage-link" href="${esc(article.url)}" target="_blank" rel="noopener" data-open="${article.id}">${esc(article.title)}${externalHint()}</a>
+          </li>`;
+        })
+        .join("");
+      return `<div class="coverage-col">
+        <h3 class="coverage-label">${esc(line.label)}</h3>
+        ${headlines ? `<ul class="coverage-headlines">${headlines}</ul>` : ""}
+        ${
+          (line.absent ?? []).length
+            ? `<p class="coverage-missing">No la dan: ${(line.absent ?? [])
+                .map((absent) => esc(absent.source_name))
+                .join(", ")}</p>`
+            : ""
+        }
+      </div>`;
+    })
+    .join("");
+  return `<section class="coverage">
+    <h2>Enfoques</h2>
+    <p class="coverage-summary">La dan ${summary.present} de ${summary.total} medios.</p>
+    ${absentOnly
+      .map(
+        (label) =>
+          `<p class="coverage-absent">Ningún medio de ${esc(label)} la da.</p>`,
+      )
+      .join("")}
+    <div class="coverage-grid">${columns}</div>
+  </section>`;
+}
+
+function titleHistory(article) {
+  const versions = titleVersions(article);
+  if (versions.length === 0) return "";
+  return `<div class="title-history">
+    <p class="title-history-label">Titular modificado</p>
+    <ul>${versions
+      .map(
+        (version) =>
+          `<li>${esc(formatClock(version.seenAt))} — ${esc(version.title)}</li>`,
+      )
+      .join("")}</ul>
+  </div>`;
+}
+
 function renderDetail(story, token) {
   if (!isCurrent(token)) return;
   const lead = story.lead;
@@ -1039,11 +1235,11 @@ function renderDetail(story, token) {
   const media = `${story.n_sources} medios`;
   const first = relativeTime(story.first_seen, Date.now());
   const updated = relativeTime(story.updated_at, Date.now());
-  setDocumentTitle(story.title);
+  setDocumentTitle(displayTitle(story));
   main.innerHTML = `<div class="wrap"><div class="detail">
     <a class="text-link back" href="#/v/general" id="back-link">← Volver</a>
     ${kicker(lead)}
-    <h1>${esc(story.title)}</h1>
+    <h1>${esc(displayTitle(story))}</h1>
     <p class="meta detail-meta">${esc(media)} · visto por primera vez <time datetime="${esc(
       story.first_seen,
     )}" title="${esc(formatDateTime(story.first_seen))}">${esc(first)}</time>${
@@ -1055,20 +1251,24 @@ function renderDetail(story, token) {
     }</p>
     ${image ? `<img class="detail-image" src="${esc(image)}" alt=""${fallbackAttributes(images.slice(1))}>` : ""}
     ${explanationRows(story)}
+    ${coverageSection(story)}
     <h2>Titulares por medio (${articles.length})</h2>
-    <ol class="headlines">${articles
+    <p class="meta">Orden según la hora de llegada a La Redacción; el ciclo de recogida es de ${Number(story.cadence_min) || 30} minutos.</p>
+    <ol class="headlines">${publicationOrder(articles)
       .map(
-        (article) => `<li>
+        (article, index) => `<li>
           <div class="headline-source">
+            <span class="headline-order">${index + 1}.º</span>
             <span class="source-name">${esc(article.source_name)}${authorSuffix(article)}</span>
             <span class="source-position">${positionLabel(article.position)}</span>
           </div>
           <div class="headline-body">
             <a class="headline-link" href="${esc(article.url)}" target="_blank" rel="noopener" data-open="${article.id}">${esc(article.title)}${externalHint()}</a>
+            ${titleHistory(article)}
             ${article.summary ? `<p class="headline-summary">${esc(article.summary)}</p>` : ""}
-            <p class="meta">${timeHtml(article.published_at || article.first_seen)}${
-              article.kind_label ? ` · ${esc(article.kind_label)}` : ""
-            }</p>
+            <p class="meta">Llegó a las <time datetime="${esc(article.source_first_seen || article.first_seen)}" title="${esc(formatDateTime(article.source_first_seen || article.first_seen))}">${esc(formatClock(article.source_first_seen || article.first_seen))}</time>${
+              article.published_at ? ` · publicado ${timeHtml(article.published_at)}` : ""
+            }${article.kind_label ? ` · ${esc(article.kind_label)}` : ""}</p>
           </div>
         </li>`,
       )
@@ -1473,6 +1673,11 @@ function paperFrontHtml(data) {
 
   const header = `<h1 class="paper-title">${esc(source.name ?? "")}</h1>
     ${
+      source.ideology
+        ? `<p class="paper-ideology">Línea: ${esc(source.ideology_label ?? source.ideology)}</p>`
+        : ""
+    }
+    ${
       data.fetched_at
         ? `<p class="paper-meta">Portada de las ${formatClock(data.fetched_at)} · ${esc(relativeTime(data.fetched_at, Date.now()))}</p>`
         : ""
@@ -1807,6 +2012,109 @@ async function renderArchiveFront(id, sourceId, token) {
   }
 }
 
+/* ---------- ranking de medios ---------- */
+
+function rankingTable(data, sortState) {
+  const rows = sortRanking(
+    data.items ?? [],
+    sortState.key,
+    sortState.direction,
+  );
+  const header = (key, label, numeric = false) => `<th scope="col"${
+    numeric ? ' class="num"' : ""
+  } aria-sort="${ariaSort(sortState, key)}"><button type="button" class="sort-button" data-sort="${key}">${esc(
+    label,
+  )}<span class="sort-arrow" aria-hidden="true">${
+    sortState.key === key ? (sortState.direction === "asc" ? "▲" : "▼") : ""
+  }</span></button></th>`;
+  return `<table class="ranking-table">
+    <thead><tr>${header("source_name", "Medio")}${header(
+      "published",
+      "Noticias",
+      true,
+    )}${header(
+      "title_changes",
+      "Titulares cambiados",
+      true,
+    )}</tr></thead>
+    <tbody>${rows
+      .map(
+        (item) => `<tr>
+          <th scope="row">${esc(item.source_name)}</th>
+          <td class="num">${Number(item.published) || 0}</td>
+          <td class="num">${Number(item.title_changes) || 0}</td>
+        </tr>`,
+      )
+      .join("")}</tbody>
+  </table>`;
+}
+
+async function renderRanking(token, query) {
+  setDocumentTitle("Ranking");
+  main.innerHTML = `<div class="wrap"><div class="ranking" aria-busy="true">
+    <h1>Ranking</h1>
+    <div class="ranking-content"></div>
+  </div></div>`;
+  const container = main.querySelector(".ranking-content");
+  const cancelSkeleton = delayedSkeleton(container, token, archiveSkeleton());
+  const { period, offset } = rankingQuery(query);
+  let sortState = { key: "published", direction: "desc" };
+  try {
+    const data = await api.ranking(period, offset);
+    cancelSkeleton();
+    if (!isCurrent(token)) return;
+    main.querySelector(".ranking").removeAttribute("aria-busy");
+    const paint = () => {
+      container.innerHTML = `<div class="ranking-controls">
+        <div class="ranking-period" role="group" aria-label="Periodo">
+          <button type="button" class="seg${period === "week" ? " is-active" : ""}" data-ranking-period="week" aria-pressed="${period === "week"}">Semana</button>
+          <button type="button" class="seg${period === "month" ? " is-active" : ""}" data-ranking-period="month" aria-pressed="${period === "month"}">Mes</button>
+        </div>
+        <div class="ranking-nav">
+          <button type="button" class="btn btn-secondary" data-ranking-offset="1"${offset >= 12 ? " disabled" : ""}>← Anterior</button>
+          <button type="button" class="btn btn-secondary" data-ranking-offset="-1"${offset === 0 ? " disabled" : ""}>Siguiente →</button>
+        </div>
+      </div>
+      <h2 class="ranking-title">${esc(data.label ?? "")}</h2>
+      <div class="ranking-table-wrap">${rankingTable(data, sortState)}</div>`;
+    };
+    container.addEventListener("click", (event) => {
+      const periodButton = event.target.closest("[data-ranking-period]");
+      if (periodButton) {
+        location.hash = rankingHref({
+          period: periodButton.dataset.rankingPeriod,
+          offset: 0,
+        });
+        return;
+      }
+      const offsetButton = event.target.closest("[data-ranking-offset]");
+      if (offsetButton && !offsetButton.disabled) {
+        const next = offset + Number(offsetButton.dataset.rankingOffset);
+        if (next >= 0 && next <= 12) {
+          location.hash = rankingHref({ period, offset: next });
+        }
+        return;
+      }
+      const sortButton = event.target.closest("[data-sort]");
+      if (sortButton) {
+        const key = sortButton.dataset.sort;
+        sortState = nextSort(sortState, key);
+        paint();
+        // El repintado destruye el botón: el foco vuelve al nuevo.
+        container.querySelector(`[data-sort="${CSS.escape(key)}"]`)?.focus();
+      }
+    });
+    paint();
+  } catch (error) {
+    cancelSkeleton();
+    if (!isCurrent(token)) return;
+    main.querySelector(".ranking").removeAttribute("aria-busy");
+    showError(container, "No se pudo cargar el ranking", apiMessage(error), {
+      retry: () => route(),
+    });
+  }
+}
+
 /* ---------- resumen del día ---------- */
 
 function digestSkeleton() {
@@ -1835,16 +2143,34 @@ function digestCountLabel(count) {
   return count === 1 ? "1 medio" : `${count} medios`;
 }
 
-/** Texto de la viñeta con «N medios» discreto; al pasar, la lista periódico – titular. */
-function digestLineHtml(item) {
-  if (item.sources.length === 0) return `<p class="digest-text">${esc(item.text)}</p>`;
+/** Titulares de los medios de un punto, con enlace: mismo formato que la antigua ventanita. */
+function digestSourcesHtml(item, id) {
   const lines = item.sources
-    .map((source) => `<p><strong>${esc(source.name)}</strong>${source.title ? ` – ${esc(source.title)}` : ""}</p>`)
+    .map((source) => {
+      const name = `<strong>${esc(source.name)}</strong>`;
+      if (!source.title) return `<p>${name}</p>`;
+      if (!source.url) return `<p>${name} – ${esc(source.title)}</p>`;
+      return `<p>${name} – <a href="${esc(source.url)}" target="_blank" rel="noopener">${esc(source.title)}${externalHint()}</a></p>`;
+    })
     .join("");
-  return `<div class="why-wrap">
+  return `<div class="digest-sources" id="${esc(id)}" hidden>${lines}</div>`;
+}
+
+/** Punto del resumen; «N medios» despliega la lista y la repliega. En Medio ya se ve entera. */
+function digestLineHtml(item, mode, index) {
+  if (item.sources.length === 0) return `<p class="digest-text">${esc(item.text)}</p>`;
+  const count = digestCountLabel(item.sources.length);
+  if (mode === "medium") {
+    return `<div class="digest-text-wrap">
+      <p class="digest-text">${esc(item.text)}</p>
+      <p class="digest-count-line"><span class="digest-count">${count}</span></p>
+    </div>`;
+  }
+  const listId = `digest-sources-${index}`;
+  return `<div class="digest-text-wrap">
     <p class="digest-text">${esc(item.text)}</p>
-    <p class="digest-count-line"><span class="why-cover digest-count" tabindex="0" aria-expanded="false">${digestCountLabel(item.sources.length)}</span></p>
-    <div class="why-tip" role="tooltip">${lines}</div>
+    <p class="digest-count-line"><button type="button" class="digest-count" data-digest-sources aria-expanded="false" aria-controls="${listId}">${count}<span class="visually-hidden" data-digest-sources-label> — ver los medios</span></button></p>
+    ${digestSourcesHtml(item, listId)}
   </div>`;
 }
 
@@ -1874,7 +2200,7 @@ function digestBody(digest, mode) {
           return `<li class="digest-item">
             <span class="digest-num" aria-hidden="true">${String(number).padStart(2, "0")}</span>
             <div class="digest-item-body">
-              ${digestLineHtml(item)}
+              ${digestLineHtml(item, mode, number)}
               ${mode === "medium" ? digestArticlesHtml(item.sources) : ""}
             </div>
           </li>`;
@@ -1901,11 +2227,15 @@ function writeDigestMode(mode) {
   }
 }
 
-async function renderDigestView({ token, title, backHref = null, missingText, load }) {
+async function renderDigestView({ token, title, backHref = null, missingText, load, weeklyLink = false }) {
   setDocumentTitle(title);
   main.innerHTML = `<div class="wrap"><div class="digest">
     ${backHref ? `<a class="text-link back" href="${esc(backHref)}">← Archivo</a>` : ""}
-    <div class="title-row"><h1>${esc(title)}</h1></div>
+    <div class="title-row"><h1>${esc(title)}</h1>${
+      weeklyLink
+        ? '<a class="text-link weekly-link" href="#/resumen/semana">Resumen semanal</a>'
+        : ""
+    }</div>
     <div class="digest-bar">
       <p class="digest-meta meta"></p>
       <div class="digest-switch" role="group" aria-label="Extensión del resumen">
@@ -1920,6 +2250,20 @@ async function renderDigestView({ token, title, backHref = null, missingText, lo
   const shortButton = main.querySelector('[data-digest-mode="short"]');
   const mediumButton = main.querySelector('[data-digest-mode="medium"]');
   const cancelSkeleton = delayedSkeleton(content, token, digestSkeleton());
+
+  // «N medios» despliega y repliega la lista; el contenido se repinta al cambiar de modo.
+  content.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-digest-sources]");
+    if (!button) return;
+    const id = button.getAttribute("aria-controls");
+    const list = id ? document.getElementById(id) : null;
+    if (!list) return;
+    const open = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded", open ? "false" : "true");
+    const label = button.querySelector("[data-digest-sources-label]");
+    if (label) label.textContent = open ? " — ver los medios" : " — ocultar los medios";
+    list.hidden = open;
+  });
 
   let digest = null;
   let mode = readDigestMode();
@@ -1972,7 +2316,108 @@ async function renderDigest(token) {
     title: "Resumen del día",
     missingText: "El resumen de hoy se publica a las 7:00.",
     load: () => api.digest(),
+    weeklyLink: true,
   });
+}
+
+/* ---------- resumen semanal ---------- */
+
+function weeklySourcesHtml(item) {
+  const articles = Array.isArray(item?.articles) ? item.articles : [];
+  if (articles.length === 0) return "";
+  const links = articles
+    .map(
+      (article) =>
+        `<a href="${esc(article.url)}" target="_blank" rel="noopener">${esc(article.source_name)}</a>`,
+    )
+    .join(" · ");
+  return `<p class="story-sources">En: ${links}</p>`;
+}
+
+function weeklyListHtml(data) {
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (items.length === 0) {
+    return '<div class="empty"><p>Este resumen semanal no tiene historias.</p></div>';
+  }
+  return `<ol class="weekly-list">${items
+    .map(
+      (item) => `
+      <li class="weekly-item">
+        <h2 class="weekly-story-title"><a href="#/historia/${esc(item.story_id)}">${esc(item.title)}</a></h2>
+        <p class="meta">${item.n_sources === 1 ? "1 medio" : `${Number(item.n_sources) || 0} medios`}</p>
+        ${weeklySourcesHtml(item)}
+      </li>`,
+    )
+    .join("")}</ol>`;
+}
+
+async function renderWeekly(token, day) {
+  setDocumentTitle("Resumen semanal");
+  main.innerHTML = `<div class="wrap"><div class="digest weekly">
+    <a class="text-link back" href="#/resumen">← Resumen del día</a>
+    <div class="title-row"><h1>Resumen semanal</h1></div>
+    <div class="weekly-controls"></div>
+    <div class="weekly-content" aria-busy="true"></div>
+  </div></div>`;
+  const content = main.querySelector(".weekly-content");
+  const controls = main.querySelector(".weekly-controls");
+  const cancelSkeleton = delayedSkeleton(content, token, digestSkeleton());
+
+  let weeks = [];
+  try {
+    weeks = weeksNewestFirst((await api.weekly()).items);
+  } catch {
+    /* Sin la lista, el resumen concreto sigue siendo legible. */
+  }
+
+  let data = null;
+  let missing = false;
+  try {
+    data = day ? await api.weeklyForDay(day) : await api.weeklyLatest();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) missing = true;
+    else {
+      cancelSkeleton();
+      if (!isCurrent(token)) return;
+      content.removeAttribute("aria-busy");
+      showError(content, "No se pudo cargar el resumen semanal", apiMessage(error), {
+        retry: () => route(),
+      });
+      return;
+    }
+  }
+  cancelSkeleton();
+  if (!isCurrent(token)) return;
+  content.removeAttribute("aria-busy");
+
+  if (data) {
+    main.querySelector(".title-row h1").textContent = weekTitle(data.day);
+  }
+  if (weeks.length > 0) {
+    const current = data?.day ?? weeks[0].day;
+    controls.innerHTML = `<label class="visually-hidden" for="weekly-day">Semana</label>
+      <select id="weekly-day" class="weekly-select">${weeks
+        .map(
+          (item) =>
+            `<option value="${esc(item.day)}"${item.day === current ? " selected" : ""}>${esc(weekRangeLabel(item.day))}</option>`,
+        )
+        .join("")}</select>`;
+    controls.querySelector("#weekly-day").addEventListener("change", (event) => {
+      location.hash = weekHref(event.target.value);
+    });
+  }
+
+  if (missing) {
+    content.innerHTML =
+      '<div class="empty"><p>No hay resumen de esa semana.</p></div>';
+    return;
+  }
+  if (!data) {
+    content.innerHTML =
+      '<div class="empty"><p>El primer resumen semanal se publica el domingo a las 9:00.</p></div>';
+    return;
+  }
+  content.innerHTML = weeklyListHtml(data);
 }
 
 /* ---------- ajustes ---------- */
@@ -2071,12 +2516,36 @@ function weightsSection(weights) {
     .join("");
 }
 
+function proxyModeOptions(selected) {
+  const current = PROXY_MODES.some((mode) => mode.value === selected) ? selected : "auto";
+  return PROXY_MODES.map(
+    (mode) =>
+      `<option value="${esc(mode.value)}"${mode.value === current ? " selected" : ""}>${esc(mode.label)}</option>`,
+  ).join("");
+}
+
+function ideologyOptions(selected) {
+  const current = IDEOLOGY_OPTIONS.some((item) => item.value === selected)
+    ? selected
+    : "";
+  return IDEOLOGY_OPTIONS.map(
+    (item) =>
+      `<option value="${esc(item.value)}"${item.value === current ? " selected" : ""}>${esc(item.label)}</option>`,
+  ).join("");
+}
+
 function sourceRow(source) {
   const cadence = source.cadence_min == null ? "" : source.cadence_min;
+  const mode = PROXY_MODES.some((item) => item.value === source.proxy_mode)
+    ? source.proxy_mode
+    : "auto";
+  const ideology = source.ideology ?? "";
+  const until = proxyUntilText(source.proxy_until);
   return `<div class="source-row${source.enabled ? "" : " is-disabled"}" data-source-id="${esc(source.id)}">
     <div class="source-id">
       <span class="source-name">${esc(source.name)}</span>
       <span class="source-category">${esc(source.category)}</span>
+      ${until ? `<span class="source-proxy-until">${esc(until)}</span>` : ""}
     </div>
     <label class="switch">
       <input type="checkbox" role="switch" data-source-toggle${source.enabled ? " checked" : ""} aria-label="Recoger ${esc(source.name)}">
@@ -2089,6 +2558,14 @@ function sourceRow(source) {
         <input type="number" id="source-cadence-${esc(source.id)}" inputmode="numeric" min="5" max="1440" placeholder="general" value="${cadence}" aria-label="Cadencia propia de ${esc(source.name)}, en minutos" data-source-cadence>
         <span class="unit">min</span>
       </div>
+    </div>
+    <div class="source-ideology">
+      <span class="source-ideology-text" aria-hidden="true">Línea ideológica</span>
+      <select id="source-ideology-${esc(source.id)}" data-source-ideology data-previous="${esc(ideology)}" aria-label="Línea ideológica de ${esc(source.name)}">${ideologyOptions(ideology)}</select>
+    </div>
+    <div class="source-proxy">
+      <span class="source-proxy-text" aria-hidden="true">Descarga</span>
+      <select id="source-proxy-${esc(source.id)}" data-source-proxy data-previous="${esc(mode)}" aria-label="Descarga de ${esc(source.name)}">${proxyModeOptions(source.proxy_mode)}</select>
     </div>
     <div class="source-action">
       <button type="button" class="btn btn-danger-outline btn-sm" data-remove-source data-source-name="${esc(source.name)}" aria-label="Quitar ${esc(source.name)}">Quitar</button>
@@ -2105,6 +2582,9 @@ function sourceCategoryOptions(selected) {
 
 function discoveryCardHtml(discovery) {
   const card = discoveryCard(discovery);
+  const needsProxy = card.needsProxy
+    ? `<div class="callout callout-warn" role="status"><p>Este periódico solo se ha podido leer a través del proxy</p></div>`
+    : "";
   const notes = card.notes.length
     ? `<div class="source-result-block">
         <h3>Cómo se leerá</h3>
@@ -2128,6 +2608,7 @@ function discoveryCardHtml(discovery) {
         <select id="source-category">${sourceCategoryOptions("general")}</select>
       </div>
     </div>
+    ${needsProxy}
     ${notes}
     ${sample}
     <p class="section-error" role="alert" hidden></p>
@@ -2158,13 +2639,15 @@ function sourceAddSectionHtml() {
   </section>`;
 }
 
-function sourcesPageHtml(sources) {
+function sourcesPageHtml(sources, proxy) {
+  const missing = proxyMissingNote(proxy);
   return `<h2 class="admin-title" tabindex="-1">Periódicos</h2>
     <p class="section-desc">Los cambios se guardan al momento. La cadencia propia sustituye a la general; vacía, usa la general.</p>
+    ${missing ? `<p class="help source-proxy-note">${esc(missing)}</p>` : ""}
     ${sourceAddSectionHtml()}
     <div class="source-list">
       <div class="source-head" aria-hidden="true">
-        <span>Medio</span><span>Recoger</span><span>Cadencia propia</span><span>Acción</span>
+        <span>Medio</span><span>Recoger</span><span>Cadencia propia</span><span>Línea ideológica</span><span>Descarga</span><span>Acción</span>
       </div>
       ${sources.map(sourceRow).join("")}
     </div>`;
@@ -2329,35 +2812,62 @@ function accountSettingsSection() {
   </section>`;
 }
 
-function myPapersSectionHtml(sources, excluded) {
+function myPapersSectionHtml(sources, excluded, orders) {
   if (sources === null) {
     return `<section class="settings-section" id="section-my-papers" aria-labelledby="h-my-papers">
       <div class="section-head"><h2 id="h-my-papers">Mis periódicos</h2></div>
       <div class="alert" role="alert"><p class="alert-title">No se pudieron cargar tus periódicos</p><p>${esc(excluded)}</p></div>
     </section>`;
   }
-  const groups = myPapersGroups(sources, excluded);
-  const list = groups
-    .map(
-      (group) => `<p class="papers-group">${group.label}</p>
-        <div class="source-list">${group.items.map(myPaperRow).join("")}</div>`,
-    )
-    .join("");
+  const categories = myPapersGroups(sources, excluded, orders);
   return `<section class="settings-section" id="section-my-papers" aria-labelledby="h-my-papers">
     <div class="section-head">
       <h2 id="h-my-papers">Mis periódicos</h2>
-      <p class="section-desc">Los apagados no salen en tu portada, tus vistas, Opinión ni la búsqueda. Puedes seguir abriéndolos desde la columna de periódicos.</p>
+      <p class="section-desc">Ordena cada categoría por separado arrastrando los que están en tu portada: cuando varios medios cuentan la misma noticia, sale primero el titular del que esté más arriba en la categoría de esa noticia. Los desactivados no salen en tu portada, tus vistas, Opinión ni la búsqueda; puedes seguir abriéndolos desde la columna de periódicos.</p>
     </div>
-    ${list || '<p class="empty-inline">No hay periódicos activos.</p>'}
+    <div class="papers-groups" data-paper-groups>${paperGroupsHtml(categories)}</div>
     <p class="section-error" role="alert" hidden></p>
+    <p class="visually-hidden" aria-live="polite" data-paper-announce></p>
   </section>`;
 }
 
-function myPaperRow(source) {
-  return `<div class="source-row source-row-feed" data-source-id="${esc(source.id)}">
+function paperGroupsHtml(categories) {
+  return categories
+    .map((category) => {
+      const groups = category.groups
+        .map((group) => {
+          const empty =
+            group.key === "active"
+              ? "No hay periódicos en tu portada."
+              : "No hay periódicos desactivados.";
+          const groupId = `${category.key}:${group.key}`;
+          return `<p class="papers-group">${group.label}</p>
+            <div class="source-list" data-paper-group="${esc(groupId)}">${
+              group.items.length
+                ? group.items.map((item) => myPaperRow(item, group.key)).join("")
+                : `<p class="empty-inline">${empty}</p>`
+            }</div>`;
+        })
+        .join("");
+      return `<div class="papers-category" data-paper-category="${esc(category.key)}">
+        <p class="papers-category-label">${esc(category.label)}</p>
+        ${groups}
+      </div>`;
+    })
+    .join("");
+}
+
+function myPaperRow(source, groupKey) {
+  const active = groupKey === "active";
+  const handle = active
+    ? `<button type="button" class="paper-handle" data-paper-handle aria-label="Mover ${esc(source.name)}: arrastra o usa las flechas arriba y abajo"><span aria-hidden="true">⠿</span></button>`
+    : "";
+  return `<div class="source-row source-row-feed source-row-paper${
+    active ? "" : " no-handle"
+  }" data-source-id="${esc(source.id)}">
+    ${handle}
     <div class="source-id">
       <span class="source-name">${esc(source.name)}</span>
-      <span class="source-category">${esc(source.category)}</span>
     </div>
     <label class="switch">
       <input type="checkbox" role="switch" data-feed-toggle${source.inFeed ? " checked" : ""} aria-label="En mi portada: ${esc(source.name)}">
@@ -2367,36 +2877,189 @@ function myPaperRow(source) {
   </div>`;
 }
 
-function wireMyPapers(container, excluded) {
+function wireMyPapers(container, sources, excluded, orders) {
   const section = container.querySelector("#section-my-papers");
   if (!section) return;
-  const toggles = [...section.querySelectorAll("[data-feed-toggle]")];
-  let current = Array.isArray(excluded) ? [...excluded] : [];
+  const host = section.querySelector("[data-paper-groups]");
+  const live = section.querySelector("[data-paper-announce]");
+  if (!host) return;
+  const sourceById = new Map(
+    (Array.isArray(sources) ? sources : []).map((source) => [source.id, source]),
+  );
+  let currentExcluded = Array.isArray(excluded) ? [...excluded] : [];
+  // Las listas de cada categoría se completan con los activados que la API
+  // manda en el resto, para que activar uno lo deje al final de verdad.
+  let currentOrders = Object.fromEntries(
+    myPapersGroups(sources, currentExcluded, orders).map((category) => [
+      category.key,
+      category.groups[0].items.map((item) => item.id),
+    ]),
+  );
+  let busy = false;
+  let drag = null;
 
-  toggles.forEach((checkbox) => {
-    checkbox.addEventListener("change", async () => {
-      const row = checkbox.closest(".source-row");
-      const wanted = checkbox.checked;
-      const next = toggleExclusion(current, row.dataset.sourceId, wanted);
-      row.setAttribute("aria-busy", "true");
-      toggles.forEach((input) => {
-        input.disabled = true;
-      });
-      try {
-        await api.saveMySources(next);
-        current = next;
-        clearSectionError(section);
-        invalidateFeedCache();
-      } catch (error) {
-        checkbox.checked = !wanted;
-        sectionError(section, apiMessage(error));
-      } finally {
-        toggles.forEach((input) => {
-          input.disabled = false;
-        });
-        row.removeAttribute("aria-busy");
-      }
+  const render = (focus = null) => {
+    host.innerHTML = paperGroupsHtml(
+      myPapersGroups(sources, currentExcluded, currentOrders),
+    );
+    if (!focus) return;
+    const row = [...host.querySelectorAll(".source-row")].find(
+      (item) => item.dataset.sourceId === focus.id,
+    );
+    if (!row) return;
+    const target =
+      focus.kind === "toggle"
+        ? row.querySelector("[data-feed-toggle]")
+        : row.querySelector("[data-paper-handle]");
+    target?.focus();
+  };
+
+  const focusedControl = () => {
+    const element = document.activeElement;
+    const row = element?.closest?.(".source-row");
+    if (!row) return null;
+    return {
+      id: row.dataset.sourceId,
+      kind: element.matches("[data-feed-toggle]") ? "toggle" : "handle",
+    };
+  };
+
+  const persist = async (nextExcluded, nextOrders, announcement) => {
+    const focus = focusedControl();
+    if (busy) {
+      // Un guardado en curso: se descarta este cambio y se repinta para no dejar un interruptor falso.
+      render(focus);
+      return;
+    }
+    busy = true;
+    const previous = { excluded: currentExcluded, orders: currentOrders };
+    currentExcluded = nextExcluded;
+    currentOrders = nextOrders;
+    render(focus);
+    try {
+      await api.saveMySources(currentExcluded, currentOrders);
+      clearSectionError(section);
+      invalidateFeedCache();
+      if (announcement && live) live.textContent = announcement;
+    } catch (error) {
+      currentExcluded = previous.excluded;
+      currentOrders = previous.orders;
+      render(focus);
+      sectionError(section, apiMessage(error));
+    } finally {
+      busy = false;
+    }
+  };
+
+  const nameOf = (id) => sourceById.get(id)?.name ?? id;
+
+  host.addEventListener("change", (event) => {
+    const checkbox = event.target.closest("[data-feed-toggle]");
+    if (!checkbox) return;
+    const row = checkbox.closest(".source-row");
+    const id = row.dataset.sourceId;
+    const category = sourceById.get(id)?.category;
+    const wanted = checkbox.checked;
+    const next = wanted
+      ? activatePaper(currentExcluded, currentOrders, id, category)
+      : deactivatePaper(currentExcluded, currentOrders, id);
+    const announcement = `${nameOf(id)} ${wanted ? "activado" : "desactivado"}.`;
+    persist(next.excluded, next.orders, announcement);
+  });
+
+  host.addEventListener("keydown", (event) => {
+    const handle = event.target.closest("[data-paper-handle]");
+    if (!handle) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const row = handle.closest(".source-row");
+    const category = row.closest("[data-paper-category]")?.dataset.paperCategory;
+    const id = row.dataset.sourceId;
+    const order = currentOrders[category] ?? [];
+    const from = order.indexOf(id);
+    const to = from + (event.key === "ArrowUp" ? -1 : 1);
+    if (from < 0 || to < 0 || to >= order.length) return;
+    const nextOrders = {
+      ...currentOrders,
+      [category]: movePaper(order, id, to),
+    };
+    const announcement = `${nameOf(id)} movido a la posición ${to + 1}.`;
+    persist(currentExcluded, nextOrders, announcement);
+  });
+
+  const activeRows = (category) => {
+    const list = [...host.querySelectorAll(".source-list")].find(
+      (item) => item.dataset.paperGroup === `${category}:active`,
+    );
+    return list ? [...list.querySelectorAll(".source-row")] : [];
+  };
+
+  // Coloca la fila arrastrada delante de la primera fila cuyo centro queda por debajo del puntero.
+  const moveDraggedRow = (pointerY) => {
+    const others = drag.rows.filter((row) => row !== drag.row);
+    const before = others.find((row) => {
+      const rect = row.getBoundingClientRect();
+      return pointerY < rect.top + rect.height / 2;
     });
+    if (before) {
+      if (drag.row.nextElementSibling !== before) before.before(drag.row);
+    } else if (others.length > 0 && others[others.length - 1].nextElementSibling !== drag.row) {
+      others[others.length - 1].after(drag.row);
+    }
+  };
+
+  const finishDrag = (event, cancelled) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    document.removeEventListener("pointermove", onPointerMove);
+    document.removeEventListener("pointerup", onPointerUp);
+    document.removeEventListener("pointercancel", onPointerCancel);
+    const { id, row, category } = drag;
+    drag = null;
+    row.classList.remove("is-dragging");
+    host.classList.remove("is-reordering");
+    const index = activeRows(category).indexOf(row);
+    const order = currentOrders[category] ?? [];
+    if (cancelled || index < 0 || index === order.indexOf(id)) {
+      render({ id, kind: "handle" });
+      return;
+    }
+    const nextOrders = {
+      ...currentOrders,
+      [category]: movePaper(order, id, index),
+    };
+    const announcement = `${nameOf(id)} movido a la posición ${index + 1}.`;
+    persist(currentExcluded, nextOrders, announcement);
+  };
+
+  const onPointerMove = (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    moveDraggedRow(event.clientY);
+  };
+  const onPointerUp = (event) => finishDrag(event, false);
+  const onPointerCancel = (event) => finishDrag(event, true);
+
+  host.addEventListener("pointerdown", (event) => {
+    const handle = event.target.closest("[data-paper-handle]");
+    if (!handle || busy || drag || event.button > 0) return;
+    const row = handle.closest(".source-row");
+    if (!row) return;
+    const category = row.closest("[data-paper-category]")?.dataset.paperCategory;
+    // Sin el comportamiento por defecto no hay selección de texto; el foco se da a mano.
+    event.preventDefault();
+    handle.focus();
+    handle.setPointerCapture?.(event.pointerId);
+    drag = {
+      id: row.dataset.sourceId,
+      row,
+      category,
+      rows: activeRows(category),
+      pointerId: event.pointerId,
+    };
+    row.classList.add("is-dragging");
+    host.classList.add("is-reordering");
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("pointercancel", onPointerCancel);
   });
 }
 
@@ -2404,6 +3067,125 @@ function invalidateFeedCache() {
   state.feed = null;
   if (state.papersOpen) loadPapers({ force: true });
   else state.papersSources = null;
+}
+
+/* ---------- API pública ---------- */
+
+function apiRequestFormHtml() {
+  return `<form class="settings-section api-request" id="api-request-form" aria-labelledby="h-api-request" novalidate>
+    <div class="section-head"><h2 id="h-api-request">Pedir acceso</h2></div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <label class="setting-label" for="api-name">Nombre</label>
+        <p class="setting-desc" id="api-name-desc">Entre 2 y 80 caracteres.</p>
+      </div>
+      <div class="setting-control">
+        <input type="text" id="api-name" autocomplete="name" aria-describedby="api-name-desc">
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <label class="setting-label" for="api-email">Correo</label>
+        <p class="setting-desc" id="api-email-desc">Aquí te mandaremos la clave si se aprueba.</p>
+      </div>
+      <div class="setting-control">
+        <input type="email" id="api-email" autocomplete="email" aria-describedby="api-email-desc">
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <label class="setting-label" for="api-purpose">Para qué la quieres</label>
+        <p class="setting-desc" id="api-purpose-desc">Entre 10 y 1000 caracteres.</p>
+      </div>
+      <div class="setting-control">
+        <textarea id="api-purpose" rows="4" aria-describedby="api-purpose-desc"></textarea>
+      </div>
+    </div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="section-foot">
+      <span class="save-status" role="status"></span>
+      <button type="submit" class="btn btn-primary" id="api-request-submit">Solicitar acceso</button>
+    </div>
+  </form>`;
+}
+
+async function renderApiPage(token) {
+  setDocumentTitle("API y RSS");
+  const examples = apiExamples(location.origin);
+  main.innerHTML = `<div class="wrap"><article class="api-page">
+    <h1 class="api-title">API y RSS</h1>
+    <p class="section-desc">La API pública devuelve los grupos de titulares —las historias que dan dos o más medios— con el titular generado, los medios y sus enlaces. El RSS trae las 50 historias más recientes.</p>
+
+    <section class="api-offer" aria-labelledby="h-api-offer">
+      <h2 id="h-api-offer">Qué ofrece</h2>
+      <ul>
+        <li>Grupos con titular generado (si existe) y el titular de cada medio.</li>
+        <li>Filtros por fecha y por palabra en el titular.</li>
+        <li>Un RSS 2.0 listo para cualquier lector.</li>
+      </ul>
+    </section>
+
+    <section class="api-examples" aria-labelledby="h-api-examples">
+      <h2 id="h-api-examples">Ejemplos</h2>
+      <p class="api-example-label">Historias por palabra:</p>
+      <pre class="api-example"><code>${esc(examples.stories)}</code></pre>
+      <p class="api-example-label">RSS:</p>
+      <pre class="api-example"><code>${esc(examples.rss)}</code></pre>
+      <p class="help">La clave va en la cabecera <code>X-API-Key</code> o, en el RSS, como <code>?key=</code>.</p>
+    </section>
+
+    <div id="api-request-result" aria-live="polite"></div>
+    ${apiRequestFormHtml()}
+  </article></div>`;
+
+  const form = main.querySelector("#api-request-form");
+  const nameInput = main.querySelector("#api-name");
+  const emailInput = main.querySelector("#api-email");
+  const purposeInput = main.querySelector("#api-purpose");
+  const error = form.querySelector(".form-error");
+  const button = main.querySelector("#api-request-submit");
+  const result = main.querySelector("#api-request-result");
+
+  for (const input of [nameInput, emailInput, purposeInput]) {
+    input.addEventListener("input", () => clearFieldError(input));
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    error.hidden = true;
+    for (const input of [nameInput, emailInput, purposeInput]) clearFieldError(input);
+    const problem = requestProblem({
+      name: nameInput.value,
+      email: emailInput.value,
+      purpose: purposeInput.value,
+    });
+    if (problem) {
+      const target = { name: nameInput, email: emailInput, purpose: purposeInput }[problem.field];
+      setFieldError(target, problem.message);
+      target.focus();
+      return;
+    }
+    setButtonBusy(button, true, "Enviando…");
+    try {
+      await api.requestApiAccess(
+        nameInput.value.trim(),
+        emailInput.value.trim(),
+        purposeInput.value.trim(),
+      );
+      if (!isCurrent(token)) return;
+      form.hidden = true;
+      result.innerHTML = `<div class="callout callout-ok" role="status">
+        <p class="callout-title">Solicitud enviada. Te escribiremos cuando se apruebe.</p>
+      </div>`;
+      result.scrollIntoView?.({ block: "nearest" });
+    } catch (failure) {
+      if (!isCurrent(token)) return;
+      error.textContent = apiMessage(failure);
+      error.hidden = false;
+    } finally {
+      setButtonBusy(button, false);
+    }
+  });
 }
 
 async function renderSettings(token) {
@@ -2433,6 +3215,7 @@ async function renderSettings(token) {
       interest,
       papersResult.error ? null : sources.items ?? [],
       papersResult.error ? apiMessage(papersResult.error) : mine.excluded ?? [],
+      papersResult.error ? [] : mine.order ?? {},
       token,
     );
   } catch (error) {
@@ -2446,7 +3229,15 @@ async function renderSettings(token) {
   }
 }
 
-function renderSettingsContent(container, settings, interest, sources, excluded, token) {
+function renderSettingsContent(
+  container,
+  settings,
+  interest,
+  sources,
+  excluded,
+  order,
+  token,
+) {
   const customViews = state.views.filter((view) => view.builtin === false);
   container.removeAttribute("aria-busy");
   container.innerHTML = `${settingsHead("usuario")}
@@ -2479,7 +3270,7 @@ function renderSettingsContent(container, settings, interest, sources, excluded,
       </div>
     </section>
 
-    ${myPapersSectionHtml(sources, excluded)}
+    ${myPapersSectionHtml(sources, excluded, order)}
 
     <section class="settings-section" id="section-views" aria-labelledby="h-views">
       <div class="section-head">
@@ -2501,7 +3292,7 @@ function renderSettingsContent(container, settings, interest, sources, excluded,
   setupPasswordToggles(container);
   wireAccount(container);
   wireSettings(container, settings, token);
-  if (sources !== null) wireMyPapers(container, excluded);
+  if (sources !== null) wireMyPapers(container, sources, excluded, order);
 }
 
 function numberRow(id, label, description, value, min, max, unit) {
@@ -2551,9 +3342,9 @@ async function renderAdminSources(token) {
   await renderAdmin(
     "periodicos",
     token,
-    () => api.sources(),
+    () => loadSourcesAdmin(api),
     (content, data, token) => {
-      content.innerHTML = sourcesPageHtml(data.items ?? []);
+      content.innerHTML = sourcesPageHtml(data.items, data.proxy);
       wireSources(content, token);
     },
     { errorTitle: "No se pudieron cargar los periódicos" },
@@ -2847,6 +3638,8 @@ function wireSources(container, token) {
     const id = row.dataset.sourceId;
     const checkbox = row.querySelector("[data-source-toggle]");
     const cadenceInput = row.querySelector("[data-source-cadence]");
+    const ideologySelect = row.querySelector("[data-source-ideology]");
+    const proxySelect = row.querySelector("[data-source-proxy]");
 
     checkbox.addEventListener("change", async () => {
       const wanted = checkbox.checked;
@@ -2898,6 +3691,40 @@ function wireSources(container, token) {
       }
     });
 
+    ideologySelect?.addEventListener("change", async () => {
+      const previous = ideologySelect.dataset.previous ?? "";
+      const value = ideologySelect.value;
+      row.setAttribute("aria-busy", "true");
+      ideologySelect.disabled = true;
+      try {
+        await api.patchSource(id, { ideology: value === "" ? null : value });
+        ideologySelect.dataset.previous = value;
+      } catch (error) {
+        ideologySelect.value = previous;
+        showToastError(error);
+      } finally {
+        ideologySelect.disabled = false;
+        row.removeAttribute("aria-busy");
+      }
+    });
+
+    proxySelect?.addEventListener("change", async () => {
+      const previous = proxySelect.dataset.previous ?? "auto";
+      const wanted = proxySelect.value;
+      row.setAttribute("aria-busy", "true");
+      proxySelect.disabled = true;
+      try {
+        await api.patchSource(id, { proxy_mode: wanted });
+        proxySelect.dataset.previous = wanted;
+      } catch (error) {
+        proxySelect.value = previous;
+        showToastError(error);
+      } finally {
+        proxySelect.disabled = false;
+        row.removeAttribute("aria-busy");
+      }
+    });
+
     row.querySelector("[data-remove-source]")?.addEventListener("click", (event) => {
       const button = event.currentTarget;
       openConfirm({
@@ -2917,156 +3744,352 @@ function wireSources(container, token) {
 
 /* ---------- estado ---------- */
 
-function lastCycleStats(status) {
-  const cycle = status.last_cycle;
-  if (!cycle) {
-    return `<div class="stat"><span class="label">Último ciclo</span><span class="stat-number">—</span><span class="meta">Aún no ha habido ciclo</span></div>
-      <div class="stat"><span class="label">Titulares nuevos</span><span class="stat-number">—</span><span class="meta">Aún no ha habido ciclo</span></div>
-      <div class="stat"><span class="label">Pendientes de IA</span><span class="stat-number">—</span><span class="meta">Aún no ha habido ciclo</span></div>`;
-  }
-  const finished = cycle.finished || cycle.started;
-  const duration =
-    cycle.started && cycle.finished
-      ? Math.max(
-          0,
-          Math.round((new Date(cycle.finished).getTime() - new Date(cycle.started).getTime()) / 1000),
-        )
-      : null;
+const MONITOR_LEVELS = new Set(["ok", "warn", "error", "off"]);
+
+function monitorLevel(level) {
+  return MONITOR_LEVELS.has(level) ? level : "off";
+}
+
+function monitorDot(level, { large = false } = {}) {
+  const safe = monitorLevel(level);
+  return `<span class="monitor-dot${large ? " monitor-dot-lg" : ""} is-${safe}" aria-hidden="true"></span><span class="visually-hidden">${esc(levelText(safe))}</span>`;
+}
+
+function monitorOverall(overall) {
+  const level = monitorLevel(overall?.level);
+  return `<section class="monitor-overall is-${level}">
+    <p class="monitor-overall-title">${monitorDot(level, { large: true })}<span>${esc(overall?.title ?? "")}</span></p>
+    <p class="monitor-overall-summary">${esc(overall?.summary ?? "")}</p>
+  </section>`;
+}
+
+function monitorLights(lights) {
+  return `<div class="monitor-lights">${lights
+    .map((light) => {
+      const level = monitorLevel(light.level);
+      return `<div class="monitor-light">
+        ${monitorDot(level)}
+        <div>
+          <p class="monitor-light-label">${esc(light.label ?? "")}</p>
+          <p class="monitor-light-detail">${esc(light.detail ?? "")}</p>
+        </div>
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+function monitorStat(label, value, meta = "", tone = null) {
+  const toneClass = tone ? ` ${tone}` : "";
   return `<div class="stat">
-      <span class="label">Último ciclo</span>
-      <span class="stat-number">${timeHtml(finished)}</span>
-      <span class="meta">${duration === null ? "" : `duró ${duration} s`}</span>
+    <span class="label">${esc(label)}</span>
+    <span class="stat-number${toneClass}">${esc(value)}</span>
+    ${meta ? `<span class="meta">${esc(meta)}</span>` : ""}
+  </div>`;
+}
+
+function monitorStatFigures(kpis, lights) {
+  const recogida = lights.find((light) => light.key === "recogida");
+  const tone = recogida?.level === "error" ? "error" : recogida?.level === "warn" ? "warn" : null;
+  const proxy = lights.find((light) => light.key === "proxy");
+  const hasProxy = Boolean(proxy && proxy.level !== "off");
+  const last = lastCycleText(kpis, Date.now());
+  return `<div class="stats monitor-stats${hasProxy ? " has-proxy" : ""}">
+    ${monitorStat("Última recogida", last.value, last.meta, tone)}
+    ${monitorStat("Artículos nuevos 24 h", formatNumber(kpis.articles_24h, 0))}
+    ${monitorStat(
+      "Periódicos correctos",
+      `${formatNumber(kpis.sources_ok, 0)} / ${formatNumber(kpis.sources_active, 0)}`,
+    )}
+    ${
+      hasProxy
+        ? monitorStat("Descargas por proxy 24 h", formatNumber(kpis.proxy_uses_24h, 0))
+        : ""
+    }
+    ${monitorStat("Pendientes de IA", formatNumber(kpis.pending_ai, 0))}
+    ${monitorStat("Gasto de IA hoy", money(kpis.ai_cost_today), `mes: ${money(kpis.ai_cost_month)}`)}
+  </div>`;
+}
+
+function monitorSourceRow(source) {
+  const level = monitorLevel(source.level);
+  const items =
+    source.last_items === null || source.last_items === undefined
+      ? "—"
+      : formatNumber(source.last_items, 0);
+  const median =
+    source.median_items_24h === null || source.median_items_24h === undefined
+      ? "—"
+      : formatNumber(source.median_items_24h, 0);
+  const proxyTag = proxyTagText(source)
+    ? '<span class="proxy-tag">proxy</span>'
+    : "";
+  return `<article class="monitor-source is-${level}">
+    <div class="monitor-source-main">
+      <span class="monitor-source-name">${monitorDot(level)}<span class="monitor-source-text">${esc(source.name ?? source.id ?? "")}</span>${proxyTag}</span>
+      <span class="monitor-source-track">${renderTimeline(source.timeline)}</span>
+      <span class="monitor-figures">
+        <span class="monitor-figure"><span class="monitor-fig-label">éxito </span>${esc(percentText(source.success_pct_24h))}</span>
+        <span class="monitor-figure">${esc(`${items}`)}<span class="monitor-fig-label"> titulares</span>${esc(` (normal ${median})`)}</span>
+        <span class="monitor-figure">${esc(formatNumber(source.new_articles_24h ?? 0, 0))}<span class="monitor-fig-label"> nuevos</span></span>
+        <span class="monitor-figure">${esc(percentText(source.meta_pct_24h))}<span class="monitor-fig-label"> con firma o foto</span></span>
+      </span>
     </div>
-    <div class="stat">
-      <span class="label">Titulares nuevos</span>
-      <span class="stat-number">${cycle.new_articles ?? 0}</span>
-      <span class="meta">en el último ciclo</span>
-    </div>
-    <div class="stat">
-      <span class="label">Pendientes de IA</span>
-      <span class="stat-number">${status.pending_ai ?? 0}</span>
-      <span class="meta${status.ai_enabled ? "" : " warn"}">${
-        status.ai_enabled ? "sin etiquetar" : "IA desactivada"
-      }</span>
-    </div>`;
+    <p class="monitor-reason">${esc(source.reason ?? "")}</p>
+  </article>`;
 }
 
-function sourceState(source) {
-  if (!source.enabled) return { text: "Desactivada", className: "state-off" };
-  const attempt = source.last_attempt ? new Date(source.last_attempt).getTime() : 0;
-  const ok = source.last_ok ? new Date(source.last_ok).getTime() : 0;
-  if (source.last_error && (!ok || attempt > ok)) {
-    return { text: "Error", className: "state-error" };
-  }
-  if (ok && (!attempt || ok >= attempt)) return { text: "Correcto", className: "state-ok" };
-  if (source.last_error) return { text: "Error", className: "state-error" };
-  return { text: "—", className: "state-off" };
+function monitorSources(sources, showCorrect) {
+  const list = visibleSources(sources, showCorrect);
+  const correct = sources.filter((source) => source.level === "ok").length;
+  const toggle =
+    correct > 0
+      ? `<button type="button" class="btn btn-secondary" id="monitor-toggle-correct">${esc(
+          correctToggleText(correct, showCorrect),
+        )}</button>`
+      : "";
+  const header = `<div class="monitor-source-head" aria-hidden="true">
+    <span>Periódico</span>
+    <span>24 h</span>
+    <span class="monitor-figure">Éxito</span>
+    <span class="monitor-figure">Titulares</span>
+    <span class="monitor-figure">Nuevos</span>
+    <span class="monitor-figure">Firma/foto</span>
+  </div>`;
+  return `<section class="monitor-section monitor-sources">
+    <div class="monitor-section-head"><h3>Periódicos</h3>${toggle}</div>
+    <p class="monitor-legend">${esc(timelineLegend())}</p>
+    ${header}
+    ${list.map(monitorSourceRow).join("") || '<p class="meta">No hay periódicos que mostrar.</p>'}
+  </section>`;
 }
 
-function sourcesTable(sources) {
-  return `<table class="status-table">
-    <thead>
-      <tr>
-        <th scope="col">Medio</th>
-        <th scope="col">Estado</th>
-        <th scope="col">Última correcta</th>
-        <th scope="col">Último intento</th>
-        <th scope="col" class="numeric">Titulares</th>
-        <th scope="col">Último error</th>
-      </tr>
-    </thead>
-    <tbody>${sources
-      .map((source) => {
-        const status = sourceState(source);
-        return `<tr>
-          <td data-label="Medio">${esc(source.name)}</td>
-          <td data-label="Estado"><span class="state ${status.className}">${status.text}</span></td>
-          <td data-label="Última correcta">${timeHtml(source.last_ok)}</td>
-          <td data-label="Último intento">${timeHtml(source.last_attempt)}</td>
-          <td data-label="Titulares" class="numeric">${source.last_items ?? "—"}</td>
-          <td data-label="Último error" class="error-cell">${esc(source.last_error ?? "")}</td>
-        </tr>`;
-      })
-      .join("")}</tbody>
-  </table>`;
-}
-
-function usageKinds(status) {
-  return [
-    ...new Set([
-      ...Object.keys(status.ai_usage?.today ?? {}),
-      ...Object.keys(status.ai_usage?.month ?? {}),
-    ]),
-  ].sort();
-}
-
-function usageTable(status) {
-  const kinds = usageKinds(status);
-  if (kinds.length === 0) return '<p class="meta">Sin consumo registrado.</p>';
-  return `<table class="status-table">
-    <thead><tr><th scope="col">Tipo</th><th scope="col" class="numeric">Hoy</th><th scope="col" class="numeric">Mes</th></tr></thead>
-    <tbody>${kinds
+function monitorHourlyTable(title, hourly, columns) {
+  return `<table class="visually-hidden">
+    <caption>${esc(title)}</caption>
+    <thead><tr><th scope="col">Hora</th>${columns
+      .map((column) => `<th scope="col">${esc(column.label)}</th>`)
+      .join("")}</tr></thead>
+    <tbody>${hourly
       .map(
-        (kind) => `<tr>
-          <td data-label="Tipo">${esc(kind)}</td>
-          <td data-label="Hoy" class="numeric">${money(status.ai_usage?.today?.[kind] ?? 0)}</td>
-          <td data-label="Mes" class="numeric">${money(status.ai_usage?.month?.[kind] ?? 0)}</td>
-        </tr>`,
+        (hour) =>
+          `<tr><td>${esc(hourText(hour.hour))}</td>${columns
+            .map((column) => `<td>${esc(column.value(hour))}</td>`)
+            .join("")}</tr>`,
       )
       .join("")}</tbody>
   </table>`;
 }
 
-function renderStatus(status, token, content) {
-  if (!isCurrent(token)) return;
-  setDocumentTitle("Estado");
-  const today = sumUsage(status.ai_usage?.today);
-  const month = sumUsage(status.ai_usage?.month);
-  const calls = status.ai_usage?.calls_today ?? 0;
-  const errors = status.last_cycle?.errors ?? [];
+function monitorActivity(hourly) {
+  const articles = renderHourlyBars(hourly, {
+    key: "new_articles",
+    formatValue: (value) => `${formatNumber(value, 0)} nuevos`,
+    extraTip: (hour) =>
+      Number(hour.fetch_failures) > 0
+        ? ` · ${formatNumber(hour.fetch_failures, 0)} fallos`
+        : "",
+    ariaLabel: "Artículos nuevos por hora en las últimas 24 horas",
+    emptyText: "Sin artículos nuevos en 24 h",
+  });
+  const cost = renderHourlyBars(hourly, {
+    key: "ai_cost",
+    formatValue: (value) => money(value),
+    extraTip: (hour) => ` · ${formatNumber(hour.ai_calls, 0)} llamadas`,
+    ariaLabel: "Gasto de IA por hora en las últimas 24 horas",
+    emptyText: "Sin gasto de IA en 24 h",
+  });
+  return `<section class="monitor-section">
+    <h3>Actividad en 24 h</h3>
+    <div class="monitor-charts">
+      <figure class="monitor-chart">
+        <figcaption>Artículos nuevos</figcaption>
+        ${articles}
+        ${monitorHourlyTable("Artículos nuevos por hora", hourly, [
+          { label: "Artículos nuevos", value: (hour) => formatNumber(hour.new_articles, 0) },
+          { label: "Fallos de recogida", value: (hour) => formatNumber(hour.fetch_failures, 0) },
+        ])}
+      </figure>
+      <figure class="monitor-chart">
+        <figcaption>Gasto de IA</figcaption>
+        ${cost}
+        ${monitorHourlyTable("Gasto de IA por hora", hourly, [
+          { label: "Dólares", value: (hour) => money(hour.ai_cost) },
+          { label: "Llamadas", value: (hour) => formatNumber(hour.ai_calls, 0) },
+        ])}
+      </figure>
+    </div>
+  </section>`;
+}
 
-  content.innerHTML = `<div class="status">
-    <div class="title-row">
-      <h2 class="admin-title" tabindex="-1">Estado</h2>
-      <button type="button" class="btn btn-primary" id="run-cycle">Recoger ahora</button>
-    </div>
-    <div class="stats">
-      ${lastCycleStats(status)}
-      <div class="stat">
-        <span class="label">Consumo de IA</span>
-        <span class="stat-number">${money(today)}</span>
-        <span class="meta">hoy · ${calls} llamadas · mes: ${money(month)}</span>
-      </div>
-    </div>
+function monitorAi(ai, light) {
+  const level = monitorLevel(light?.level);
+  const byKind = ai.by_kind_24h && typeof ai.by_kind_24h === "object" ? ai.by_kind_24h : {};
+  const kinds = Object.keys(byKind);
+  const rows = kinds
+    .map((kind) => {
+      const data = byKind[kind] ?? {};
+      const tokens = (Number(data.prompt_tokens) || 0) + (Number(data.completion_tokens) || 0);
+      return `<tr>
+        <td data-label="Tipo">${esc(aiKindLabel(kind))}</td>
+        <td data-label="Llamadas" class="numeric">${esc(formatNumber(data.calls, 0))}</td>
+        <td data-label="Tokens" class="numeric">${esc(formatNumber(tokens, 0))}</td>
+        <td data-label="Coste" class="numeric">${esc(money(data.cost))}</td>
+      </tr>`;
+    })
+    .join("");
+  const clusters = ai.clusters_24h ?? {};
+  return `<section class="monitor-section">
+    <h3>IA</h3>
+    <p class="meta">${esc(ai.provider ?? "")} · ${esc(ai.model ?? "")}</p>
+    ${light ? `<p class="monitor-ai-state">${monitorDot(level)}<span>${esc(light.detail ?? "")}</span></p>` : ""}
     ${
-      errors.length > 0
-        ? `<div class="alert" role="alert">
-            <p class="alert-title">Errores del último ciclo</p>
-            <ul class="mono-list">${errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul>
-          </div>`
-        : ""
+      kinds.length > 0
+        ? `<table class="status-table monitor-ai-table">
+            <thead><tr>
+              <th scope="col">Tipo</th>
+              <th scope="col" class="numeric">Llamadas</th>
+              <th scope="col" class="numeric">Tokens</th>
+              <th scope="col" class="numeric">Coste</th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`
+        : '<p class="meta">Sin consumo de IA en 24 h.</p>'
     }
-    <h3>Fuentes</h3>
-    ${sourcesTable(status.sources ?? [])}
-    <h3>Consumo por tipo</h3>
-    ${usageTable(status)}
-    <p class="usage-link"><a class="text-link" href="#/admin/consumo">Ver consumo detallado</a></p>
+    <p class="meta monitor-ai-clusters">En 24 h: ${esc(
+      formatNumber(clusters.new_stories, 0),
+    )} historias nuevas · ${esc(formatNumber(clusters.joined, 0))} unidas · ${esc(
+      formatNumber(clusters.asked_ai, 0),
+    )} preguntas a la IA</p>
+    <p class="meta">Pendientes: ${esc(formatNumber(ai.pending, 0))} · Fallidos en 24 h: ${esc(
+      formatNumber(ai.tag_failed_24h, 0),
+    )}</p>
+  </section>`;
+}
+
+function monitorCycles(cycles) {
+  if (cycles.length === 0) {
+    return `<section class="monitor-section"><h3>Últimos ciclos</h3><p class="meta">Sin ciclos registrados.</p></section>`;
+  }
+  const items = cycles
+    .map((cycle) => {
+      const errors = Array.isArray(cycle.errors) ? cycle.errors : [];
+      const level = monitorLevel(cycle.level ?? (errors.length > 0 ? "warn" : "ok"));
+      return `<li>
+        ${monitorDot(level)}
+        <time datetime="${esc(cycle.started)}">${esc(formatClock(cycle.started))}</time>
+        <span class="monitor-cycle-duration">${esc(durationText(cycle.duration_s))}</span>
+        <span class="monitor-cycle-summary">${esc(formatNumber(cycle.fetched, 0))} medios · ${esc(
+          formatNumber(cycle.new_articles, 0),
+        )} nuevos · ${esc(formatNumber(cycle.new_stories, 0))} historias</span>
+        ${
+          errors.length > 0
+            ? `<details class="monitor-cycle-errors"><summary>${errors.length} ${
+                errors.length === 1 ? "error" : "errores"
+              }</summary><ul>${errors
+                .map((error) => `<li>${esc(error)}</li>`)
+                .join("")}</ul></details>`
+            : ""
+        }
+      </li>`;
+    })
+    .join("");
+  return `<section class="monitor-section"><h3>Últimos ciclos</h3><ul class="monitor-cycles">${items}</ul></section>`;
+}
+
+function monitorFoot(kpis, cache) {
+  return `<p class="meta monitor-foot">Base de datos: ${esc(sizeText(kpis.db_size_mb))} · Caché: ${esc(
+    formatNumber(cache.entries, 0),
+  )} páginas guardadas · ${esc(sizeText(cache.mb))} · <a class="text-link" href="#/admin/consumo">Consumo detallado</a></p>`;
+}
+
+function paintMonitorUpdated() {
+  const updated = document.getElementById("monitor-updated");
+  if (!updated) return;
+  updated.innerHTML = monitorUpdatedMarkup(
+    state.monitorGeneratedAt,
+    Date.now(),
+    state.monitorOffline,
+  );
+}
+
+function paintMonitor(data, token, content) {
+  if (!isCurrent(token)) return;
+  const kpis = data.kpis ?? {};
+  const lights = Array.isArray(data.lights) ? data.lights : [];
+  const sources = Array.isArray(data.sources) ? data.sources : [];
+  const hourly = Array.isArray(data.hourly) ? data.hourly : [];
+  const cycles = Array.isArray(data.cycles) ? data.cycles : [];
+  const ai = data.ai ?? {};
+  const cache = data.cache ?? {};
+  const showCorrect = state.monitorShowCorrect ?? showCorrectByDefault(sources);
+  const iaLight = lights.find((light) => light.key === "ia") ?? null;
+
+  content.innerHTML = `<div class="monitor-body">
+    ${monitorOverall(data.overall)}
+    ${monitorLights(lights)}
+    ${monitorStatFigures(kpis, lights)}
+    ${monitorSources(sources, showCorrect)}
+    ${monitorActivity(hourly)}
+    ${monitorAi(ai, iaLight)}
+    ${monitorCycles(cycles)}
+    ${monitorFoot(kpis, cache)}
   </div>`;
 
-  content.querySelector("#run-cycle").addEventListener("click", async (event) => {
-    const button = event.currentTarget;
+  state.monitorGeneratedAt = data.generated_at ?? Date.now();
+  paintMonitorUpdated();
+
+  content.querySelector("#monitor-toggle-correct")?.addEventListener("click", () => {
+    state.monitorShowCorrect = !showCorrect;
+    paintMonitor(data, token, content);
+  });
+}
+
+function monitorSkeleton() {
+  return `<div class="sk sk-line sk-lead"></div>
+    <div class="sk sk-line sk-lead short"></div>
+    ${'<div class="sk sk-line sk-row"></div>'.repeat(8)}`;
+}
+
+function scheduleMonitorRefresh(token) {
+  clearInterval(state.monitorTimer);
+  state.monitorTimer = setInterval(async () => {
+    if (document.hidden || !isCurrent(token)) return;
+    if (parseRoute().segments[0] !== "estado") return;
+    const content = main.querySelector(".monitor-content");
+    if (!content) return;
+    try {
+      const data = await api.monitor();
+      if (isCurrent(token) && !document.hidden) {
+        state.monitorOffline = false;
+        paintMonitor(data, token, content);
+      }
+    } catch {
+      if (!isCurrent(token)) return;
+      state.monitorOffline = true;
+      paintMonitorUpdated();
+    }
+  }, MONITOR_REFRESH_MS);
+}
+
+function bindMonitorCycle(token) {
+  const button = main.querySelector("#run-cycle");
+  if (!button) return;
+  button.addEventListener("click", async () => {
     setButtonBusy(button, true, "Recogiendo…");
     try {
       await api.cycle();
       toast("Recogida lanzada. Los datos se actualizan en unos segundos.");
       clearTimeout(state.statusTimer);
       state.statusTimer = setTimeout(async () => {
+        const content = main.querySelector(".monitor-content");
+        if (!content || !isCurrent(token)) return;
         try {
-          const fresh = await api.status();
-          const current = main.querySelector(".admin-content");
-          if (isCurrent(token) && current) renderStatus(fresh, token, current);
+          const data = await api.monitor();
+          state.monitorOffline = false;
+          paintMonitor(data, token, content);
         } catch {
-          /* La pantalla actual sigue mostrando el último estado conocido. */
+          state.monitorOffline = true;
+          paintMonitorUpdated();
         }
       }, 10000);
     } catch (error) {
@@ -3077,15 +4100,45 @@ function renderStatus(status, token, content) {
   });
 }
 
-async function renderStatusRoute(token) {
+async function renderMonitor(token) {
   setDocumentTitle("Estado");
-  await renderAdmin(
-    "estado",
-    token,
-    () => api.status(),
-    (content, status) => renderStatus(status, token, content),
-    { errorTitle: "No se pudo cargar el estado" },
-  );
+  state.monitorShowCorrect = null;
+  state.monitorOffline = false;
+  state.monitorGeneratedAt = null;
+  main.innerHTML = `<div class="wrap"><div class="monitor" aria-busy="true">
+    <div class="title-row">
+      <div>
+        <h1 class="admin-title" tabindex="-1">Estado</h1>
+        <p class="meta" id="monitor-updated"></p>
+      </div>
+      <button type="button" class="btn btn-primary" id="run-cycle">Recoger ahora</button>
+    </div>
+    <div class="monitor-tooltip-host">
+      <div class="monitor-content" aria-busy="true"></div>
+    </div>
+  </div></div>`;
+  const content = main.querySelector(".monitor-content");
+  bindChartTips(main.querySelector(".monitor-tooltip-host"));
+  bindMonitorCycle(token);
+  scheduleMonitorRefresh(token);
+  const cancelSkeleton = delayedSkeleton(content, token, monitorSkeleton());
+  try {
+    const data = await api.monitor();
+    cancelSkeleton();
+    if (!isCurrent(token)) return;
+    content.removeAttribute("aria-busy");
+    main.querySelector(".monitor").removeAttribute("aria-busy");
+    state.monitorOffline = false;
+    paintMonitor(data, token, content);
+  } catch (error) {
+    cancelSkeleton();
+    if (!isCurrent(token)) return;
+    content.removeAttribute("aria-busy");
+    main.querySelector(".monitor").removeAttribute("aria-busy");
+    showError(content, "No se pudo cargar el estado", apiMessage(error), {
+      retry: () => route(),
+    });
+  }
 }
 
 /* ---------- consumo de IA ---------- */
@@ -3123,16 +4176,20 @@ function accountFigure(figure) {
 }
 
 function providerMeters(provider) {
+  const label = provider.label ?? provider.provider;
   const windows = Array.isArray(provider.windows) ? provider.windows : [];
   const figures = Array.isArray(provider.figures) ? provider.figures : [];
   const checked = provider.checked_at
     ? `<p class="meta account-footer">Consultado a las ${esc(formatClock(provider.checked_at))}</p>`
     : "";
   return `<section class="account">
-    <h3>${esc(provider.label ?? provider.provider)}</h3>
+    <h3>${esc(label)}</h3>
     ${
       provider.error
-        ? `<div class="alert alert-warn" role="alert"><p>${esc(provider.error)}</p></div>`
+        ? `<div class="alert alert-warn" role="alert">
+            <p class="alert-title">No se pudo leer el cupo de ${esc(label)}</p>
+            <p>${esc(provider.error)}. El gasto registrado y las gráficas de abajo salen de las llamadas hechas, no de esta consulta.</p>
+          </div>`
         : ""
     }
     ${
@@ -3261,6 +4318,42 @@ function bucketTable(title, buckets, keyLabel) {
     </table>`;
 }
 
+function headlineUsageTable(monthKindsByDay) {
+  const { rows, total } = headlineUsageRows(monthKindsByDay);
+  const title = "Titulares generados por día";
+  if (rows.length === 0) {
+    return `<h3>${title}</h3><p class="meta">Sin titulares generados este mes.</p>`;
+  }
+  return `<h3>${title}</h3>
+    <table class="status-table">
+      <thead><tr>
+        <th scope="col">Día</th>
+        <th scope="col" class="numeric">Llamadas</th>
+        <th scope="col" class="numeric">Tokens</th>
+        <th scope="col" class="numeric">Coste</th>
+        <th scope="col" class="numeric">% del gasto del día</th>
+      </tr></thead>
+      <tbody>${rows
+        .map(
+          (row) => `<tr>
+            <td data-label="Día">${esc(bucketDateLabel(row.day, "day"))}</td>
+            <td data-label="Llamadas" class="numeric">${esc(formatNumber(row.calls, 0))}</td>
+            <td data-label="Tokens" class="numeric">${esc(formatNumber(row.tokens, 0))}</td>
+            <td data-label="Coste" class="numeric">${money(row.usd)}</td>
+            <td data-label="% del gasto del día" class="numeric">${esc(formatNumber(row.percent, 1))} %</td>
+          </tr>`,
+        )
+        .join("")}</tbody>
+      <tfoot><tr>
+        <th scope="row">Total del mes</th>
+        <td class="numeric">${esc(formatNumber(total.calls, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.tokens, 0))}</td>
+        <td class="numeric">${money(total.usd)}</td>
+        <td class="numeric">${esc(formatNumber(total.percent, 1))} %</td>
+      </tr></tfoot>
+    </table>`;
+}
+
 async function renderUsage(token) {
   setDocumentTitle("Consumo IA");
   await renderAdmin(
@@ -3301,6 +4394,7 @@ async function renderUsage(token) {
           ${chartSection("Últimos 12 meses", usage.year, "month")}
         </div>
         ${bucketTable("Este mes por tipo", usage.by_kind, "Tipo")}
+        ${headlineUsageTable(usage.month_kinds_by_day)}
         ${bucketTable("Este mes por modelo", usage.by_model, "Modelo")}
         ${bucketTable("Este mes por proveedor", usage.by_provider, "Proveedor")}
       </div>`;
@@ -3719,6 +4813,413 @@ async function renderAdminAccounts(token) {
   );
 }
 
+/* ---------- accesos a la API ---------- */
+
+function apiClientStatusHtml(client) {
+  const kinds = {
+    pending: "badge-warn",
+    approved: "badge-ok",
+    rejected: "badge",
+    revoked: "badge",
+  };
+  const hint = client.key_hint ? ` ··${esc(client.key_hint)}` : "";
+  return `<span class="badge badge-dot ${kinds[client.status] ?? "badge"}">${esc(
+    statusLabel(client.status),
+  )}${hint}</span>`;
+}
+
+function apiClientsTableHtml(clients) {
+  const rows = sortClients(clients);
+  if (!rows.length) {
+    return '<p class="empty-inline">Todavía no hay solicitudes.</p>';
+  }
+  return `<table class="accounts-table api-clients-table">
+    <thead><tr>
+      <th scope="col">Solicitante</th>
+      <th scope="col">Para qué</th>
+      <th scope="col">Fecha</th>
+      <th scope="col">Estado</th>
+      <th scope="col">Último uso</th>
+      <th scope="col" class="numeric">Peticiones</th>
+      <th scope="col"><span class="visually-hidden">Acción</span></th>
+    </tr></thead>
+    <tbody>${rows
+      .map((client) => {
+        const actions = [];
+        if (client.status === "pending") {
+          actions.push(
+            `<button type="button" class="btn btn-primary btn-sm" data-api-action="approve" data-api-id="${esc(
+              client.id,
+            )}">Aprobar</button>`,
+            `<button type="button" class="btn btn-secondary btn-sm" data-api-action="reject" data-api-id="${esc(
+              client.id,
+            )}">Rechazar</button>`,
+          );
+        } else if (client.status === "approved") {
+          actions.push(
+            `<button type="button" class="btn btn-danger-outline btn-sm" data-api-action="revoke" data-api-id="${esc(
+              client.id,
+            )}">Revocar</button>`,
+          );
+        }
+        const lastUsed = client.last_used_at
+          ? formatDateTime(client.last_used_at)
+          : "Nunca";
+        return `<tr>
+          <td data-col="user"><span class="account-name">${esc(client.name)}</span><span class="account-email">${esc(
+            client.email,
+          )}</span></td>
+          <td data-col="purpose"><span class="access-purpose">${esc(client.purpose)}</span></td>
+          <td data-col="date">${esc(formatDateTime(client.created_at))}</td>
+          <td data-col="state">${apiClientStatusHtml(client)}</td>
+          <td data-col="used">${esc(lastUsed)}</td>
+          <td data-col="requests" class="numeric">${esc(formatNumber(client.requests, 0))}</td>
+          <td data-col="action" class="api-client-actions">${actions.join("")}</td>
+        </tr>`;
+      })
+      .join("")}</tbody>
+  </table>`;
+}
+
+function paintApiKeyResult(container, result) {
+  const target = container.querySelector("#api-key-result");
+  if (!target) return;
+  target.innerHTML = `<div class="callout callout-ok" role="status">
+    <p class="callout-title">Acceso aprobado</p>
+    <p>${esc(approvalNote(result.emailed))}</p>
+    <div class="copy-field">
+      <label class="visually-hidden" for="api-key-value">Clave de la API</label>
+      <input type="text" id="api-key-value" readonly value="${esc(result.key ?? "")}">
+      <button type="button" class="btn btn-secondary" id="copy-api-key">Copiar</button>
+    </div>
+  </div>`;
+  target.scrollIntoView?.({ block: "nearest" });
+}
+
+async function refreshApiClients(container) {
+  const data = await api.apiClients();
+  const wrap = container.querySelector(".api-clients-wrap");
+  if (wrap) wrap.innerHTML = apiClientsTableHtml(data.items ?? []);
+}
+
+function renderAccessesContent(container, clients = []) {
+  container.innerHTML = `<h2 class="admin-title" tabindex="-1">Accesos API</h2>
+    <p class="section-desc">Solicitudes de acceso a la API pública y al RSS. Las pendientes salen primero.</p>
+    <div class="api-clients-wrap">${apiClientsTableHtml(clients)}</div>
+    <div id="api-key-result" aria-live="polite"></div>`;
+
+  container.addEventListener("click", async (event) => {
+    const copy = event.target.closest("#copy-api-key");
+    if (copy) {
+      const input = container.querySelector("#api-key-value");
+      if (!input) return;
+      const done = () => {
+        copy.textContent = "Copiado";
+        setTimeout(() => {
+          copy.textContent = "Copiar";
+        }, 2000);
+        toast("Clave copiada");
+      };
+      const copied = navigator.clipboard?.writeText(input.value);
+      if (copied?.then) {
+        copied.then(done, () => {
+          input.select();
+          toast("Selecciona y copia la clave");
+        });
+      } else {
+        input.select();
+        toast("Selecciona y copia la clave");
+      }
+      return;
+    }
+
+    const button = event.target.closest("[data-api-action]");
+    if (!button) return;
+    const id = button.dataset.apiId;
+    const action = button.dataset.apiAction;
+    const labels = {
+      approve: "Aprobando…",
+      reject: "Rechazando…",
+      revoke: "Revocando…",
+    };
+    setButtonBusy(button, true, labels[action] ?? "Guardando…");
+    try {
+      if (action === "approve") {
+        const result = await api.approveApiClient(id);
+        paintApiKeyResult(container, result);
+      } else if (action === "reject") {
+        await api.rejectApiClient(id);
+        toast("Solicitud rechazada");
+      } else if (action === "revoke") {
+        await api.revokeApiClient(id);
+        toast("Acceso revocado");
+      }
+      await refreshApiClients(container);
+    } catch (error) {
+      showToastError(error);
+    } finally {
+      setButtonBusy(button, false);
+    }
+  });
+}
+
+async function renderAdminAccesses(token) {
+  setDocumentTitle("Accesos API");
+  await renderAdmin(
+    "accesos",
+    token,
+    () => api.apiClients(),
+    (content, data) => renderAccessesContent(content, data.items ?? []),
+    { errorTitle: "No se pudieron cargar los accesos API" },
+  );
+}
+
+/* ---------- bot de X ---------- */
+
+const X_CREDENTIAL_INPUTS = [
+  ["api_key", "API key", "api-key"],
+  ["api_secret", "Secreto de la API", "api-secret"],
+  ["access_token", "Token de acceso", "access-token"],
+  ["access_secret", "Secreto del token", "access-secret"],
+];
+
+function xCredentialFieldHtml(field, label, inputId, hints) {
+  return `<div class="setting-row">
+    <div class="setting-text">
+      <label class="setting-label" for="x-${inputId}">${esc(label)}</label>
+      <p class="setting-desc">${esc(credentialHint(hints, field))}</p>
+    </div>
+    <div class="setting-control">
+      <div class="password-field">
+        <input type="password" id="x-${inputId}" autocomplete="off" spellcheck="false">
+        <button type="button" class="password-toggle" aria-controls="x-${inputId}">Mostrar</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function xQueueTableHtml(items) {
+  const rows = Array.isArray(items) ? items : [];
+  if (rows.length === 0) {
+    return '<p class="empty-inline">La cola está vacía.</p>';
+  }
+  return `<table class="accounts-table x-queue-table">
+    <thead><tr>
+      <th scope="col">Texto</th>
+      <th scope="col">Origen</th>
+      <th scope="col">Estado</th>
+      <th scope="col">Fecha</th>
+      <th scope="col">Error</th>
+      <th scope="col"><span class="visually-hidden">Acción</span></th>
+    </tr></thead>
+    <tbody>${rows
+      .map(
+        (item) => `<tr>
+          <td data-col="text"><span class="x-queue-text">${esc(item.text)}</span>${
+            item.url
+              ? `<span class="account-email">${esc(item.url)}</span>`
+              : ""
+          }</td>
+          <td data-col="origin">${esc(item.origin)}</td>
+          <td data-col="state"><span class="${queueStatusClass(item.status)}">${esc(queueStatusLabel(item.status))}</span></td>
+          <td data-col="date">${esc(formatDateTime(item.created_at))}</td>
+          <td data-col="error"><span class="x-queue-error">${esc(item.error ?? "")}</span></td>
+          <td data-col="action">${
+            item.status === "pending"
+              ? `<button type="button" class="btn btn-secondary btn-sm" data-x-discard="${esc(item.id)}">Descartar</button>`
+              : ""
+          }</td>
+        </tr>`,
+      )
+      .join("")}</tbody>
+  </table>`;
+}
+
+function renderXContent(container, data) {
+  const active = Boolean(data?.active);
+  const sent = Number(data?.sent_today) || 0;
+  const limit = Number(data?.daily_limit) || 0;
+  const hints = data?.hints ?? {};
+  const twikit = data?.mode === "twikit";
+  const twikitUser = hints?.username ? `··${hints.username}` : "sin configurar";
+  const reports = data?.reports ?? {};
+  container.innerHTML = `<h2 class="admin-title" tabindex="-1">Bot de X</h2>
+    <p class="section-desc">${
+      twikit
+        ? "Publica en X con twikit a través de un túnel SOCKS. La cuenta se configura en el servidor."
+        : "Publica en X los tuits que se encolan. Sin las cuatro credenciales no se publica nada."
+    }</p>
+    <div class="callout ${active ? "callout-ok" : "callout-warn"}" role="status">
+      <p class="callout-title">${esc(botStatus(data))}</p>
+      <p class="meta">${esc(`${sent} enviados hoy · límite diario ${limit}`)}</p>
+    </div>
+    ${
+      twikit
+        ? `<div class="callout callout-warn" role="note">
+            <p>twikit usa la API interna de X: incumple sus reglas de automatización y la cuenta puede quedar suspendida. Usuario configurado: ${esc(twikitUser)}.</p>
+          </div>`
+        : `<div class="callout callout-info" role="note">
+            <p>La API de X para publicar puede tener coste según el plan de la cuenta: compruébalo antes de activar.</p>
+          </div>`
+    }
+
+    <form class="settings-section x-form" id="x-form" aria-label="Credenciales del bot de X" novalidate>
+      <div data-x-api-fields${twikit ? " hidden" : ""}>
+        ${X_CREDENTIAL_INPUTS.map(([field, label, inputId]) =>
+          xCredentialFieldHtml(field, label, inputId, hints),
+        ).join("")}
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-label" for="x-daily-limit">Límite diario</label>
+          <p class="setting-desc">Tuits que puede publicar al día (0 = ninguno).</p>
+        </div>
+        <div class="setting-control">
+          <input type="number" id="x-daily-limit" min="0" max="1000" step="1" value="${esc(limit)}">
+        </div>
+      </div>
+      <p class="section-error" role="alert" hidden></p>
+      <div class="section-foot">
+        ${twikit ? "" : '<button type="button" class="btn btn-danger-outline" id="x-delete">Quitar credenciales</button>'}
+        <button type="submit" class="btn btn-primary" id="x-save">Guardar</button>
+      </div>
+    </form>
+
+    <section class="settings-section" id="section-x-reports" aria-labelledby="h-x-reports">
+      <div class="section-head"><h2 id="h-x-reports">Informes en X</h2></div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-label" for="x-post-daily">Informe diario</label>
+          <p class="setting-desc">Se publica al generar el resumen del día.</p>
+        </div>
+        <div class="setting-control">
+          <label class="switch">
+            <input type="checkbox" role="switch" id="x-post-daily" data-x-report="daily" aria-label="Publicar el informe diario en X"${reports.daily ? " checked" : ""}>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-text" aria-hidden="true">Publicar</span>
+          </label>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-label" for="x-post-weekly">Informe semanal</label>
+          <p class="setting-desc">Se publica los domingos al generar el resumen semanal.</p>
+        </div>
+        <div class="setting-control">
+          <label class="switch">
+            <input type="checkbox" role="switch" id="x-post-weekly" data-x-report="weekly" aria-label="Publicar el informe semanal en X"${reports.weekly ? " checked" : ""}>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-text" aria-hidden="true">Publicar</span>
+          </label>
+        </div>
+      </div>
+      <p class="help">Los enlaces de los tuits apuntan a la web; si no es pública, no se podrá abrir desde X.</p>
+      <p class="section-error" role="alert" hidden></p>
+    </section>
+
+    <section class="settings-section" aria-labelledby="h-x-queue">
+      <div class="section-head"><h2 id="h-x-queue">Cola</h2></div>
+      ${xQueueTableHtml(data?.queue)}
+    </section>`;
+  setupPasswordToggles(container);
+
+  const reportsSection = container.querySelector("#section-x-reports");
+  const reportKeys = {
+    daily: "x_post_digest",
+    weekly: "x_post_weekly",
+  };
+  container.addEventListener("change", async (event) => {
+    const toggle = event.target.closest("[data-x-report]");
+    if (!toggle) return;
+    const key = reportKeys[toggle.dataset.xReport];
+    const wanted = toggle.checked;
+    toggle.disabled = true;
+    try {
+      await api.patchSettings({ [key]: wanted });
+      clearSectionError(reportsSection);
+      showSaved(reportsSection);
+    } catch (error) {
+      toggle.checked = !wanted;
+      sectionError(reportsSection, apiMessage(error));
+    } finally {
+      toggle.disabled = false;
+    }
+  });
+
+  container.addEventListener("submit", async (event) => {
+    if (event.target.id !== "x-form") return;
+    event.preventDefault();
+    const error = container.querySelector(".section-error");
+    error.hidden = true;
+    const limitInput = container.querySelector("#x-daily-limit");
+    if (dailyLimitValue(limitInput.value) === null) {
+      error.textContent = "El límite diario tiene que ser un número entre 0 y 1000.";
+      error.hidden = false;
+      limitInput.focus();
+      return;
+    }
+    const body = xFormPayload({
+      apiKey: container.querySelector("#x-api-key").value,
+      apiSecret: container.querySelector("#x-api-secret").value,
+      accessToken: container.querySelector("#x-access-token").value,
+      accessSecret: container.querySelector("#x-access-secret").value,
+      dailyLimit: limitInput.value,
+    });
+    const button = container.querySelector("#x-save");
+    setButtonBusy(button, true, "Guardando…");
+    try {
+      await api.saveXBot(body);
+      toast("Bot de X guardado");
+      route();
+    } catch (failure) {
+      error.textContent = apiMessage(failure);
+      error.hidden = false;
+    } finally {
+      setButtonBusy(button, false);
+    }
+  });
+
+  container.addEventListener("click", async (event) => {
+    if (event.target.closest("#x-delete")) {
+      openConfirm({
+        title: "Quitar credenciales de X",
+        text: "El bot quedará desactivado. La cola se conserva.",
+        confirmLabel: "Quitar",
+        busyLabel: "Quitando…",
+        action: async () => {
+          await api.deleteXBot();
+          toast("Credenciales borradas");
+          route();
+        },
+      });
+      return;
+    }
+    const discard = event.target.closest("[data-x-discard]");
+    if (!discard) return;
+    setButtonBusy(discard, true, "Descartando…");
+    try {
+      await api.discardXQueue(discard.dataset.xDiscard);
+      toast("Tuit descartado");
+      route();
+    } catch (failure) {
+      showToastError(failure);
+    } finally {
+      setButtonBusy(discard, false);
+    }
+  });
+}
+
+async function renderAdminX(token) {
+  setDocumentTitle("Bot de X");
+  await renderAdmin(
+    "x",
+    token,
+    () => api.xBot(),
+    (content, data) => renderXContent(content, data),
+    { errorTitle: "No se pudo cargar el bot de X" },
+  );
+}
+
 /* ---------- correo ---------- */
 
 function mailStatusHtml(mail) {
@@ -3741,9 +5242,10 @@ function mailStatusHtml(mail) {
   </div>`;
 }
 
-function mailPageHtml(mail) {
+function mailPageHtml(mail, settings = {}) {
   const info = mailState(mail);
   const saved = info.kind === "web";
+  const alerts = settings.alerts_email !== false;
   const help = saved
     ? '<p class="help" id="mail-password-help">Guardada. Déjala vacía para conservarla.</p>'
     : "";
@@ -3785,6 +5287,22 @@ function mailPageHtml(mail) {
       </div>
     </form>
 
+    <section class="settings-section" id="section-mail-alerts" aria-labelledby="h-mail-alerts">
+      <div class="setting-row">
+        <div class="setting-text">
+          <h3 id="h-mail-alerts" class="setting-label">Avisos de funcionamiento</h3>
+          <p class="setting-desc">Cambios de estado de los periódicos y del proxy.</p>
+        </div>
+        <div class="setting-control">
+          <label class="check">
+            <input type="checkbox" id="mail-alerts"${alerts ? " checked" : ""}>
+            <span>Avisarme por correo si un periódico o el proxy dejan de funcionar</span>
+          </label>
+          <div class="control-foot"><span class="save-status" role="status"></span></div>
+        </div>
+      </div>
+    </section>
+
     <section class="settings-section" aria-labelledby="h-mail-tools">
       <h3 id="h-mail-tools" class="visually-hidden">Prueba y retirada</h3>
       <div class="setting-row">
@@ -3815,13 +5333,13 @@ function mailPageHtml(mail) {
     </section>`;
 }
 
-function paintMail(content, mail, token, { saved = false } = {}) {
-  content.innerHTML = mailPageHtml(mail);
-  wireMail(content, mail, token);
+function paintMail(content, mail, token, settings, { saved = false } = {}) {
+  content.innerHTML = mailPageHtml(mail, settings);
+  wireMail(content, mail, token, settings);
   if (saved) showSaved(content);
 }
 
-function wireMail(content, mail, token) {
+function wireMail(content, mail, token, settings) {
   const form = content.querySelector("#mail-form");
   const addressInput = content.querySelector("#mail-address");
   const passwordInput = content.querySelector("#mail-password");
@@ -3838,7 +5356,7 @@ function wireMail(content, mail, token) {
     setButtonBusy(saveButton, true, "Guardando…");
     try {
       const updated = await api.saveMail(addressInput.value.trim(), passwordInput.value);
-      paintMail(content, updated, token, { saved: true });
+      paintMail(content, updated, token, settings, { saved: true });
     } catch (error) {
       if (error instanceof ApiError && error.status === 400) {
         if (error.message.includes("16 letras")) setFieldError(passwordInput, error.message);
@@ -3867,6 +5385,23 @@ function wireMail(content, mail, token) {
     }
   });
 
+  const alerts = content.querySelector("#mail-alerts");
+  const alertsSection = content.querySelector("#section-mail-alerts");
+  alerts?.addEventListener("change", async () => {
+    const wanted = alerts.checked;
+    alerts.disabled = true;
+    try {
+      await api.patchSettings({ alerts_email: wanted });
+      showSaved(alertsSection);
+      clearSectionError(alertsSection);
+    } catch (error) {
+      alerts.checked = !wanted;
+      sectionError(alertsSection, apiMessage(error));
+    } finally {
+      alerts.disabled = false;
+    }
+  });
+
   content.querySelector("#mail-remove")?.addEventListener("click", () => {
     openConfirm({
       title: "¿Quitar la cuenta de Gmail?",
@@ -3886,9 +5421,230 @@ async function renderAdminMail(token) {
   await renderAdmin(
     "correo",
     token,
-    () => api.mail(),
-    (content, mail) => paintMail(content, mail, token),
+    () => loadMailAdmin(api),
+    (content, data) => paintMail(content, data.mail, token, data.settings),
     { errorTitle: "No se pudo cargar el correo" },
+  );
+}
+
+/* ---------- proxy ---------- */
+
+function proxyHealthRows(health) {
+  const lastOk = health?.last_ok_at ? formatDateTime(health.last_ok_at) : "Nunca";
+  const lastErrorAt = health?.last_error_at ? formatDateTime(health.last_error_at) : "";
+  const lastError =
+    lastErrorAt && health?.last_error
+      ? `${lastErrorAt} · ${health.last_error}`
+      : lastErrorAt || "Ninguno";
+  return `<dl class="proxy-health">
+    <div><dt>Último uso correcto</dt><dd>${esc(lastOk)}</dd></div>
+    <div><dt>Último error</dt><dd>${esc(lastError)}</dd></div>
+    <div><dt>Usos en 24 h</dt><dd>${esc(formatNumber(health?.uses_24h, 0))}</dd></div>
+  </dl>`;
+}
+
+function proxyPageHtml(proxy) {
+  const password = proxyPasswordState(proxy);
+  const enabled = Boolean(proxy?.enabled);
+  return `<div class="proxy-config">
+    <h2 class="admin-title" tabindex="-1">Proxy</h2>
+    <p class="section-desc">Para los periódicos que bloquean la IP de este servidor. En modo automático, si una descarga directa falla, se repite por aquí</p>
+
+    <form class="settings-section proxy-form" id="proxy-form" aria-label="Proxy de descarga" novalidate>
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-label" for="proxy-url">Dirección</label>
+          <p class="setting-desc" id="proxy-url-desc">Con esquema, host y puerto: https://host:8080.</p>
+        </div>
+        <div class="setting-control">
+          <input type="url" id="proxy-url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://host:8080" aria-describedby="proxy-url-desc" value="${esc(proxy?.url ?? "")}">
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <label class="setting-label" for="proxy-username">Usuario</label>
+          <p class="setting-desc" id="proxy-username-desc">Opcional.</p>
+        </div>
+        <div class="setting-control">
+          <input type="text" id="proxy-username" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="proxy-username-desc" value="${esc(proxy?.username ?? "")}">
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <p class="setting-label">Contraseña</p>
+          <p class="setting-desc">Opcional; se guarda cifrada.</p>
+        </div>
+        <div class="setting-control">
+          <div class="proxy-password">
+            <span class="badge ${password.configured ? "badge-ok badge-dot" : "badge-warn"}">${esc(password.text)}</span>
+            ${password.configured ? '<button type="button" class="btn btn-secondary btn-sm" id="proxy-change-password" aria-expanded="false">Cambiar</button>' : ""}
+          </div>
+          <div class="field proxy-password-edit"${password.configured ? " hidden" : ""}>
+            <div class="password-field">
+              <input type="password" id="proxy-password" autocomplete="off" spellcheck="false">
+              <button type="button" class="password-toggle" aria-controls="proxy-password">Mostrar</button>
+            </div>
+            ${password.configured ? '<p class="help">Déjala vacía para conservar la guardada.</p>' : ""}
+          </div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text"><p class="setting-label">Usar el proxy</p></div>
+        <div class="setting-control">
+          <label class="switch">
+            <input type="checkbox" role="switch" id="proxy-enabled"${enabled ? " checked" : ""}>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-text" aria-hidden="true">Usar el proxy</span>
+          </label>
+        </div>
+      </div>
+      <p class="section-error" role="alert" hidden></p>
+      <div class="section-foot">
+        <span class="save-status" role="status"></span>
+        <button type="button" class="btn btn-secondary" id="proxy-test">Probar</button>
+        <button type="submit" class="btn btn-primary" id="proxy-save">Guardar</button>
+      </div>
+      <div id="proxy-test-result" aria-live="polite"></div>
+    </form>
+
+    <section class="settings-section" aria-labelledby="h-proxy-health">
+      <div class="section-head"><h2 id="h-proxy-health">Salud</h2></div>
+      <div id="proxy-health">${proxyHealthRows(proxy?.health)}</div>
+    </section>
+
+    ${
+      proxy?.url
+        ? `<section class="settings-section proxy-remove" aria-labelledby="h-proxy-remove">
+      <div class="setting-row">
+        <div class="setting-text">
+          <h3 id="h-proxy-remove" class="setting-label">Quitar el proxy</h3>
+          <p class="setting-desc">Se borra la configuración guardada y las descargas dejan de usarlo.</p>
+        </div>
+        <div class="setting-control">
+          <div class="control-foot"><button type="button" class="btn btn-danger-outline" id="proxy-remove">Quitar</button></div>
+        </div>
+      </div>
+    </section>`
+        : ""
+    }
+  </div>`;
+}
+
+function paintProxy(content, proxy, token, { saved = false } = {}) {
+  content.innerHTML = proxyPageHtml(proxy);
+  wireProxy(content, proxy, token);
+  if (saved) showSaved(content);
+}
+
+function wireProxy(content, proxy, token) {
+  setupPasswordToggles(content);
+  const form = content.querySelector("#proxy-form");
+  const urlInput = content.querySelector("#proxy-url");
+  const usernameInput = content.querySelector("#proxy-username");
+  const passwordInput = content.querySelector("#proxy-password");
+  const passwordEdit = content.querySelector(".proxy-password-edit");
+  const changePassword = content.querySelector("#proxy-change-password");
+  const enabledInput = content.querySelector("#proxy-enabled");
+  const saveButton = content.querySelector("#proxy-save");
+  const testButton = content.querySelector("#proxy-test");
+  const resultBox = content.querySelector("#proxy-test-result");
+
+  urlInput.addEventListener("input", () => clearFieldError(urlInput));
+
+  changePassword?.addEventListener("click", () => {
+    const opening = passwordEdit.hidden;
+    passwordEdit.hidden = !opening;
+    changePassword.setAttribute("aria-expanded", String(opening));
+    changePassword.textContent = opening ? "Cancelar" : "Cambiar";
+    if (opening) {
+      passwordInput.focus();
+    } else {
+      passwordInput.value = "";
+      clearFieldError(passwordInput);
+    }
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearSectionError(form);
+    clearFieldError(urlInput);
+    const { url, error } = proxyUrlInput(urlInput.value);
+    if (error) {
+      setFieldError(urlInput, error);
+      urlInput.focus();
+      return;
+    }
+    const body = {
+      url,
+      username: usernameInput.value.trim(),
+      enabled: enabledInput.checked,
+    };
+    if (!proxy.has_password || !passwordEdit.hidden) {
+      if (passwordInput.value) body.password = passwordInput.value;
+      else if (!proxy.has_password) body.password = "";
+    }
+    setButtonBusy(saveButton, true, "Guardando…");
+    try {
+      const updated = await api.saveProxy(body);
+      paintProxy(content, updated, token, { saved: true });
+    } catch (failure) {
+      const message = apiMessage(failure);
+      if (failure instanceof ApiError && failure.status === 400) {
+        if (/contrase|usuario/i.test(message)) setFieldError(passwordInput, message);
+        else if (/direcci|url|host|puerto|esquema/i.test(message)) setFieldError(urlInput, message);
+        else sectionError(form, message);
+      } else {
+        sectionError(form, message);
+      }
+    } finally {
+      setButtonBusy(saveButton, false);
+    }
+  });
+
+  // Prueba el proxy guardado descargando la portada del primer periódico activo; la dirección
+  // del formulario no es un destino, así que no se envía.
+  testButton.addEventListener("click", async () => {
+    setButtonBusy(testButton, true, "Probando…");
+    resultBox.innerHTML = "";
+    try {
+      const result = await api.testProxy();
+      const ok = Boolean(result?.ok);
+      resultBox.innerHTML = `<div class="callout ${ok ? "callout-ok" : "callout-error"}" role="${ok ? "status" : "alert"}"><p>${ok ? "✓ " : ""}${esc(proxyTestText(result))}</p></div>`;
+      const updated = await api.proxy().catch(() => null);
+      if (updated) {
+        const health = content.querySelector("#proxy-health");
+        if (health) health.innerHTML = proxyHealthRows(updated.health);
+      }
+    } catch (failure) {
+      resultBox.innerHTML = `<div class="callout callout-error" role="alert"><p>${esc(apiMessage(failure))}</p></div>`;
+    } finally {
+      setButtonBusy(testButton, false);
+    }
+  });
+
+  content.querySelector("#proxy-remove")?.addEventListener("click", () => {
+    openConfirm({
+      title: "¿Quitar el proxy?",
+      text: "Se borra la configuración guardada y las descargas dejan de usarlo.",
+      confirmLabel: "Quitar",
+      busyLabel: "Quitando…",
+      action: async () => {
+        await api.deleteProxy();
+        toast("Proxy quitado");
+        await renderAdminProxy(token);
+      },
+    });
+  });
+}
+
+async function renderAdminProxy(token) {
+  setDocumentTitle("Proxy");
+  await renderAdmin(
+    "proxy",
+    token,
+    () => api.proxy(),
+    (content, proxy) => paintProxy(content, proxy, token),
+    { errorTitle: "No se pudo cargar el proxy" },
   );
 }
 
@@ -4293,6 +6049,8 @@ async function route() {
   state.currentHash = hash;
   clearTimeout(state.statusTimer);
   state.statusTimer = null;
+  clearInterval(state.monitorTimer);
+  state.monitorTimer = null;
   state.feed = null;
   unobserveStories(main);
   main.focus();
@@ -4341,6 +6099,11 @@ async function route() {
     }
     return;
   }
+  if (segments[0] === "ranking") {
+    renderTabs({ page: "ranking" });
+    await renderRanking(token, query);
+    return;
+  }
   if (segments[0] === "opinion") {
     renderTabs({ page: "opinion" });
     await renderOpinion(token);
@@ -4348,7 +6111,14 @@ async function route() {
   }
   if (segments[0] === "resumen") {
     renderTabs({ page: "resumen" });
-    await renderDigest(token);
+    if (segments[1] === "semana") {
+      await renderWeekly(
+        token,
+        segments[2] ? decodeURIComponent(segments[2]) : null,
+      );
+    } else {
+      await renderDigest(token);
+    }
     return;
   }
   if (segments[0] === "entrar") {
@@ -4361,6 +6131,11 @@ async function route() {
     await renderInvite(decodeURIComponent(segments[1] ?? ""), token);
     return;
   }
+  if (segments[0] === "api") {
+    renderTabs({ page: "api" });
+    await renderApiPage(token);
+    return;
+  }
   if (segments[0] === "ajustes") {
     if (!state.user) {
       location.hash = "#/entrar";
@@ -4368,6 +6143,19 @@ async function route() {
     }
     renderTabs({ page: "ajustes" });
     await renderSettings(token);
+    return;
+  }
+  if (segments[0] === "estado") {
+    if (!state.user) {
+      location.hash = "#/entrar";
+      return;
+    }
+    if (!state.user.is_admin) {
+      location.hash = "#/ajustes";
+      return;
+    }
+    renderTabs({ page: "estado" });
+    await renderMonitor(token);
     return;
   }
   if (segments[0] === "admin") {
@@ -4383,10 +6171,12 @@ async function route() {
     const page = adminPage(segments);
     if (page === "periodicos") await renderAdminSources(token);
     else if (page === "cuentas") await renderAdminAccounts(token);
+    else if (page === "accesos") await renderAdminAccesses(token);
+    else if (page === "x") await renderAdminX(token);
     else if (page === "correo") await renderAdminMail(token);
+    else if (page === "proxy") await renderAdminProxy(token);
     else if (page === "ia") await renderAdminAI(token);
     else if (page === "consumo") await renderUsage(token);
-    else if (page === "estado") await renderStatusRoute(token);
     else await renderAdminCollect(token);
     return;
   }
@@ -4481,6 +6271,17 @@ function setupGlobalHandlers() {
     const tracked = Boolean(state.user) && !location.hash.startsWith("#/archivo");
     const open = event.target.closest("[data-open]");
     if (open && tracked) tracker.opened(Number(open.dataset.open));
+    const compare = event.target.closest("[data-compare]");
+    if (compare) {
+      if (tracked) tracker.expanded(Number(compare.dataset.compare));
+      openCompareDialog(compare.dataset.compare, compare, compare.dataset.story);
+      return;
+    }
+    const titleButton = event.target.closest("[data-title-dialog]");
+    if (titleButton) {
+      openTitleDialog(titleButton.dataset.titleDialog, titleButton);
+      return;
+    }
     const expand = event.target.closest("[data-expand]");
     if (expand && tracked) tracker.expanded(Number(expand.dataset.expand));
     if (event.target.closest("#load-more")) loadMore();
@@ -4511,6 +6312,34 @@ function setupGlobalHandlers() {
     button.addEventListener("click", () => {
       document.getElementById(button.dataset.close)?.close();
     });
+  });
+
+  // Clic en el fondo (fuera de la caja): cierra la comparativa.
+  compareDialog.addEventListener("click", (event) => {
+    if (event.target !== compareDialog) return;
+    const box = compareDialog.getBoundingClientRect();
+    const outside =
+      event.clientX < box.left ||
+      event.clientX > box.right ||
+      event.clientY < box.top ||
+      event.clientY > box.bottom;
+    if (outside) compareDialog.close();
+  });
+  compareDialog.addEventListener("close", () => {
+    if (compareTrigger instanceof HTMLElement && compareTrigger.isConnected) {
+      compareTrigger.focus();
+    }
+  });
+  titleDialog?.addEventListener("close", () => {
+    if (titleTrigger instanceof HTMLElement && titleTrigger.isConnected) {
+      titleTrigger.focus();
+    }
+  });
+  // El enlace del pie navega dentro de la app: el diálogo no debe quedar encima.
+  compareLink.addEventListener("click", () => compareDialog.close());
+  window.addEventListener("hashchange", () => {
+    if (compareDialog.open) compareDialog.close();
+    if (titleDialog.open) titleDialog.close();
   });
 }
 

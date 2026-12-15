@@ -478,3 +478,30 @@ def test_ai_usage_report_por_tipo_y_modelo_ordena_por_gasto(conn):
     assert report.by_kind[0].usd == pytest.approx(0.8)
     assert [bucket.key for bucket in report.by_model] == ["m2", "m1"]
     assert report.by_model[0].usd == pytest.approx(1.1)
+
+
+def test_ai_usage_report_desglosa_el_mes_por_dia_y_tipo(conn):
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    userdata.record_ai_usage(
+        conn,
+        _usage_record(
+            datetime(2026, 11, 19, 10, 0, tzinfo=UTC), 0.5, "titulares",
+            request_id="a",
+        ),
+    )
+    userdata.record_ai_usage(
+        conn,
+        _usage_record(
+            datetime(2026, 11, 19, 11, 0, tzinfo=UTC), 0.2, "tag",
+            request_id="b",
+        ),
+    )
+
+    report = userdata.ai_usage_report(conn, now)
+
+    assert len(report.month_kinds_by_day) == 30
+    by_day = {day.day: day for day in report.month_kinds_by_day}
+    assert by_day["2026-11-19"].by_kind["titulares"].usd == pytest.approx(0.5)
+    assert by_day["2026-11-19"].by_kind["titulares"].calls == 1
+    assert by_day["2026-11-19"].by_kind["tag"].usd == pytest.approx(0.2)
+    assert by_day["2026-11-20"].by_kind == {}

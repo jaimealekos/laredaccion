@@ -114,6 +114,37 @@ def _host_ascii(url: str) -> str:
         raise BlockedURL(f"{BLOCKED_PREFIX}: nombre no válido") from None
 
 
+def _validate(
+    url: str,
+    resolver: Resolver,
+    allow_private: bool,
+) -> None:
+    """Comprueba que el destino es público, sin fijar la dirección.
+
+    Se usa con proxy: la conexión la hace el proxy, pero el destino se valida
+    aquí para que un proxy no pueda saltarse la protección SSRF.
+    """
+    host_ascii = _host_ascii(url)
+    try:
+        addresses = list(resolver(host_ascii))
+    except (OSError, UnicodeError) as exc:
+        if allow_private:
+            return
+        raise BlockedURL(
+            f"{BLOCKED_PREFIX}: no se pudo resolver {host_ascii} ({exc})"
+        ) from None
+    if not addresses:
+        if allow_private:
+            return
+        raise BlockedURL(f"{BLOCKED_PREFIX}: {host_ascii} sin direcciones")
+
+    if not allow_private:
+        for address in addresses:
+            problem = _address_problem(address)
+            if problem is not None:
+                raise BlockedURL(f"{BLOCKED_PREFIX}: {problem}")
+
+
 def _validate_and_pin(
     url: str,
     resolver: Resolver,
@@ -213,6 +244,8 @@ class SafeClient:
         total_timeout_s: float = DEFAULT_TOTAL_TIMEOUT_S,
         allow_private: bool | None = None,
         transport: httpx.BaseTransport | None = None,
+        proxy: str | None = None,
+        proxy_auth: tuple[str, str] | None = None,
     ) -> None:
         self._resolver = resolver or default_resolver
         self._max_bytes = max_bytes
@@ -220,11 +253,28 @@ class SafeClient:
         self._allow_private = (
             allow_private_from_env() if allow_private is None else allow_private
         )
-        self._client = httpx.Client(
-            transport=transport if transport is not None else _PinnedTransport(),
-            follow_redirects=False,
-            trust_env=False,
-        )
+        self._proxied = proxy is not None
+        client_kwargs: dict = {
+            "follow_redirects": False,
+            "trust_env": False,
+        }
+        if proxy is None:
+            client_kwargs["transport"] = (
+                transport if transport is not None else _PinnedTransport()
+            )
+        else:
+            # El host del proxy puede ser privado (red interna); el destino sigue
+            # validándose contra las reglas públicas antes de cada salto.
+            if proxy_auth is not None:
+                client_kwargs["proxy"] = httpx.Proxy(proxy, auth=proxy_auth)
+            else:
+                client_kwargs["proxy"] = proxy
+            if transport is not None:
+                # Con proxy, httpx monta su propio transporte y no usa
+                # `transport`; un transporte inyectado (pruebas) debe cubrir
+                # también la salida por el proxy.
+                client_kwargs["mounts"] = {"all://": transport}
+        self._client = httpx.Client(**client_kwargs)
 
     def get(
         self,
@@ -242,7 +292,10 @@ class SafeClient:
         redirects = 0
 
         while True:
-            _validate_and_pin(current, self._resolver, self._allow_private)
+            if self._proxied:
+                _validate(current, self._resolver, self._allow_private)
+            else:
+                _validate_and_pin(current, self._resolver, self._allow_private)
             remaining = max(deadline - time.monotonic(), 0.001)
             with self._client.stream(
                 "GET",
@@ -324,6 +377,8 @@ def create_client(
     total_timeout_s: float = DEFAULT_TOTAL_TIMEOUT_S,
     allow_private: bool | None = None,
     transport: httpx.BaseTransport | None = None,
+    proxy: str | None = None,
+    proxy_auth: tuple[str, str] | None = None,
 ) -> SafeClient:
     """Crea el cliente protegido que usan los módulos de red saliente."""
     return SafeClient(
@@ -332,4 +387,6 @@ def create_client(
         total_timeout_s=total_timeout_s,
         allow_private=allow_private,
         transport=transport,
+        proxy=proxy,
+        proxy_auth=proxy_auth,
     )

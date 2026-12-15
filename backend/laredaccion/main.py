@@ -5,6 +5,7 @@ Se ejecuta con `python -m laredaccion.main` desde `backend/`.
 
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -16,9 +17,25 @@ from .ai_client import AIClient, AIConfigStore
 from .api import create_app
 from .config import load_config
 from .pipeline import Pipeline
+from .readcache import ReadCache
 
 _LOGGER = logging.getLogger(__name__)
 
+
+
+_KEY_IN_QUERY = re.compile(r"([?&]key=)[^&\s]*")
+
+
+class HideApiKey(logging.Filter):
+    """Tapa la clave de la API pública (`?key=`) en el registro de accesos."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _KEY_IN_QUERY.sub(r"\1***", arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
 
 def main() -> None:
     """Arranca la API y el ciclo de fondo hasta que se interrumpa."""
@@ -55,20 +72,35 @@ def main() -> None:
             )
 
     ai_store = AIConfigStore(db_path, config.ai, config.provider_env_keys)
+    read_cache = ReadCache(
+        max_bytes=config.settings.read_cache_max_mb * 1024 * 1024
+    )
     ai = None
     pipeline = None
     try:
         if not config.ai_disabled:
             ai = AIClient(config.ai, ai_store, usage_sink)
 
-        pipeline = Pipeline(config, db_path, ai)
-        pipeline.start()
+        pipeline = Pipeline(config, db_path, ai, read_cache=read_cache)
+        if config.collection_disabled:
+            _LOGGER.warning(
+                "Recogida apagada (LAREDACCION_COLLECTION_DISABLED=1): solo se sirve la web"
+            )
+        else:
+            pipeline.start()
         app = create_app(
-            config, db_path, pipeline, ai, http, ai_store=ai_store
+            config,
+            db_path,
+            pipeline,
+            ai,
+            http,
+            ai_store=ai_store,
+            read_cache=read_cache,
         )
         trusted_proxies = (
             os.environ.get("LAREDACCION_TRUSTED_PROXIES") or "127.0.0.1"
         )
+        logging.getLogger("uvicorn.access").addFilter(HideApiKey())
         uvicorn.run(
             app,
             host="0.0.0.0",

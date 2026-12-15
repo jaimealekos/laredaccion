@@ -117,7 +117,7 @@ Configuración:
 - Motor de IA: proveedor y modelo de chat, proveedor de embeddings, claves y presupuesto se guardan desde
   Administración → Motor de IA (tablas `ai_config` y `ai_keys`); sin clave la app arranca con la IA parada.
 - Entorno: claves opcionales `LAREDACCION_AI_KEY` (OpenCode Go), `LAREDACCION_ANTHROPIC_KEY`,
-  `LAREDACCION_DEEPSEEK_KEY`, `LAREDACCION_OPENROUTER_KEY` (la de la web manda), `LAREDACCION_AI_DISABLED=1`, `LAREDACCION_DATA_DIR`
+  `LAREDACCION_DEEPSEEK_KEY`, `LAREDACCION_OPENROUTER_KEY` (la de la web manda), `LAREDACCION_AI_DISABLED=1`, `LAREDACCION_COLLECTION_DISABLED=1` (no arranca la recogida: copia beta que solo lee), `LAREDACCION_DATA_DIR`
   (por defecto `./data`), `LAREDACCION_CONFIG_DIR` (por defecto `../config` relativo a `backend/`),
   `LAREDACCION_FRONTEND_DIR` (por defecto `../frontend`), `LAREDACCION_PORT` (por defecto 8098).
   De seguridad: `LAREDACCION_ALLOW_PRIVATE_FETCH` (por defecto `0`: bloquea destinos de red local;

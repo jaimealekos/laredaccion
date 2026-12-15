@@ -55,6 +55,17 @@ def take_due_snapshot(conn, settings: Settings, now: datetime) -> bool:
         conn, settings, "general", now, settings.snapshot_limit, 0, None
     )
     generic = serialize.generic_images(conn, settings)
-    stories = [serialize.story(item, generic) for item in ranked]
+    titles = storage.title_versions(
+        conn,
+        [article.id for story in ranked for article in story.bundle.articles],
+    )
+    ideologies = {
+        source.id: source.ideology
+        for source in storage.list_sources(conn, include_removed=True)
+    }
+    stories = [
+        serialize.story(item, generic, settings, titles, ideologies)
+        for item in ranked
+    ]
     storage.save_snapshot(conn, slot, now, stories)
     return True

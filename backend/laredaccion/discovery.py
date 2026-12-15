@@ -10,7 +10,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from . import fetcher, netguard
+from . import fetcher, netguard, proxy
 from .models import Discovery
 
 # Ajustes del descubrimiento, no configurables por el usuario: son cotas para
@@ -46,7 +46,15 @@ _ID_STRIP = re.compile(r"[^a-z0-9]")
 
 
 class DiscoveryError(Exception):
-    """No se pudo deducir una forma de leer el medio."""
+    """No se pudo deducir una forma de leer el medio.
+
+    `retryable` indica que la portada falló por bloqueo o red, así que tiene
+    sentido repetir el descubrimiento por el proxy.
+    """
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def discover(
@@ -58,7 +66,10 @@ def discover(
     if response is None:
         if reason is not None and reason.startswith(netguard.BLOCKED_PREFIX):
             raise DiscoveryError("Esa dirección no está permitida")
-        raise DiscoveryError("No se pudo leer esa dirección")
+        raise DiscoveryError(
+            "No se pudo leer esa dirección",
+            retryable=proxy.is_blocking_or_network(reason),
+        )
 
     html = response.content
     final_url = str(response.url)

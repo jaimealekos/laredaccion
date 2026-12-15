@@ -25,7 +25,7 @@ test("sin sesión: ni Para mí, ni vistas propias, ni +, ni Ajustes; sí Entrar"
   assert.equal(left.some((item) => item.kind === "separator"), false);
   assert.deepEqual(
     right.filter((item) => item.kind === "page").map((item) => item.page),
-    ["archivo", "resumen", "entrar"],
+    ["archivo", "ranking", "resumen", "entrar"],
   );
   assert.equal(right.some((item) => item.page === "ajustes"), false);
 });
@@ -41,6 +41,22 @@ test("con sesión salen Para mí, las vistas propias, + y Ajustes", () => {
   assert.equal(right.some((item) => item.page === "entrar"), false);
   assert.equal(right.at(-2).kind, "separator");
   assert.equal(right.at(-1).page, "ajustes");
+});
+
+test("Estado solo con administrador y entre Resumen y Ajustes", () => {
+  const admin = tabItems({ views, user: { id: 1, is_admin: true } }).right;
+  assert.deepEqual(
+    admin.filter((item) => item.kind === "page").map((item) => item.page),
+    ["archivo", "ranking", "resumen", "estado", "ajustes"],
+  );
+  assert.deepEqual(admin.slice(-3), [
+    { kind: "page", page: "estado", label: "Estado" },
+    { kind: "separator" },
+    { kind: "page", page: "ajustes", label: "Ajustes" },
+  ]);
+
+  const normal = tabItems({ views, user: { id: 1 } }).right;
+  assert.equal(normal.some((item) => item.page === "estado"), false);
 });
 
 test("sin IA el + queda deshabilitado", () => {

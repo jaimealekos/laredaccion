@@ -7,9 +7,10 @@ ciclo cada `tick_s` segundos o en cuanto se pide con `trigger`.
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TypeVar
@@ -18,20 +19,26 @@ import httpx
 
 from . import (
     accounts,
+    alerts,
     archive,
     clusterer,
     digest,
     enricher,
     fetcher,
+    headlines,
     interest,
     models,
     netguard,
+    proxy,
     storage,
     userdata,
     views,
+    weekly,
+    xbot,
 )
 from .ai_client import AIClient, AIError
 from .config import Config, ConfigError, Settings, apply_overrides
+from .readcache import ReadCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +65,7 @@ class CycleReport:
     digest: bool
     purged: int
     errors: tuple[str, ...]
+    weekly: bool = False
 
 
 def _protected_client(config: Config) -> netguard.SafeClient:
@@ -80,11 +88,19 @@ class Pipeline:
         http: httpx.Client | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         tick_s: float = 60.0,
+        read_cache: ReadCache | None = None,
+        proxy_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._config = config
         self._ai = ai
+        self._cache = read_cache or ReadCache(
+            max_bytes=config.settings.read_cache_max_mb * 1024 * 1024
+        )
+        self._preheat: Callable[[], None] | None = None
+        self._last_preheat: float | None = None
         self._owns_http = http is None
         self._http = http if http is not None else _protected_client(config)
+        self._proxy_transport = proxy_transport
         self._clock = clock
         self._tick_s = tick_s
         self._db_path = db_path
@@ -103,6 +119,17 @@ class Pipeline:
     def last_report(self) -> CycleReport | None:
         """Informe del último ciclo terminado, o `None` si aún no hubo."""
         return self._last_report
+
+    def set_preheat(self, callback: Callable[[], None] | None) -> None:
+        """Registra el cálculo de las respuestas anónimas tras un cambio."""
+        self._preheat = callback
+
+    def mark_preheat(self) -> None:
+        """Anota que el precalentado acaba de lanzarse.
+
+        Lo usa el arranque para que el primer tick no repita otro completo.
+        """
+        self._last_preheat = time.monotonic()
 
     def settings(self) -> Settings:
         """Ajustes vigentes, con lo que la web haya guardado encima.
@@ -135,7 +162,7 @@ class Pipeline:
         page_failures = self._stage(
             errors,
             "páginas",
-            lambda: self._fetch_page_meta(settings),
+            lambda: self._fetch_page_meta(settings, now, errors),
             0,
         )
         if page_failures:
@@ -145,6 +172,18 @@ class Pipeline:
         enrich, cluster, view_matches, digest_made = self._ai_stages(
             settings, now, errors
         )
+        weekly_made = self._stage(
+            errors,
+            "resumen semanal",
+            lambda: self._maybe_weekly(settings, now),
+            False,
+        )
+        self._stage(
+            errors,
+            "x",
+            lambda: self._post_x(settings, now),
+            0,
+        )
         self._stage(
             errors,
             "foto",
@@ -152,6 +191,12 @@ class Pipeline:
             False,
         )
         purged = self._purge(settings, now, errors)
+        self._stage(
+            errors,
+            "avisos",
+            lambda: alerts.run(self._conn, self._config, settings, now),
+            0,
+        )
 
         report = CycleReport(
             started=started,
@@ -165,8 +210,10 @@ class Pipeline:
             digest=digest_made,
             purged=purged,
             errors=tuple(errors),
+            weekly=weekly_made,
         )
         self._last_report = report
+        self._record_cycle(report)
         _LOGGER.info(
             "Ciclo: %d fuentes, %d fallidas, %d artículos nuevos, "
             "%d errores",
@@ -175,7 +222,100 @@ class Pipeline:
             new_articles,
             len(errors),
         )
+        if self._changed(report):
+            self._cache.bump()
+            self._run_preheat()
         return report
+
+    @staticmethod
+    def _changed(report: CycleReport) -> bool:
+        """¿Cambió algo que vea un visitante anónimo?"""
+        # Una recogida correcta puede mover posiciones o niveles de titular
+        # sin traer artículos nuevos, y eso cambia el orden de la portada.
+        return bool(
+            report.fetched
+            or report.new_articles
+            or report.enrich.tagged
+            or report.cluster.new_stories
+            or report.cluster.joined
+            or report.purged
+            or report.digest
+            or report.weekly
+        )
+
+    @staticmethod
+    def _has_activity(report: CycleReport) -> bool:
+        """¿Hizo algo este ciclo? Los ticks vacíos no van al monitor."""
+        return bool(
+            report.fetched
+            or report.failed
+            or report.errors
+            or report.new_articles
+            or report.enrich.tagged
+            or report.enrich.failed
+            or report.cluster.new_stories
+            or report.cluster.joined
+            or report.cluster.asked_ai
+            or report.view_matches
+            or report.digest
+            or report.purged
+            or report.weekly
+        )
+
+    def _record_cycle(self, report: CycleReport) -> None:
+        """Guarda en el historial solo los ciclos con actividad."""
+        if not self._has_activity(report):
+            return
+        try:
+            storage.record_cycle(
+                self._conn,
+                started=report.started,
+                finished=report.finished,
+                fetched=len(report.fetched),
+                failed=len(report.failed),
+                new_articles=report.new_articles,
+                tagged=report.enrich.tagged,
+                tag_failed=report.enrich.failed,
+                new_stories=report.cluster.new_stories,
+                joined=report.cluster.joined,
+                asked_ai=report.cluster.asked_ai,
+                view_matches=report.view_matches,
+                digest=report.digest,
+                purged=report.purged,
+                errors=report.errors,
+            )
+        except Exception:
+            # El histórico del monitor es informativo: un fallo al guardarlo
+            # se registra, pero no invalida las etapas ya ejecutadas ni corta
+            # el ciclo de fondo.
+            _LOGGER.exception("No se pudo guardar el ciclo en el historial")
+
+    def _run_preheat(self) -> None:
+        """Precalienta la caché sin romper el ciclo si falla."""
+        callback = self._preheat
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            _LOGGER.exception("No se pudo precalentar la caché de lectura")
+        finally:
+            self._last_preheat = time.monotonic()
+
+    def _preheat_if_due(self) -> None:
+        """Repite el precalentado cuando la frescura podría haber envejecido."""
+        if self._preheat is None:
+            return
+        try:
+            ttl = float(self.settings().read_cache_ttl_s)
+        except Exception:
+            _LOGGER.exception(
+                "No se pudo leer el TTL de la caché de lectura"
+            )
+            return
+        last = self._last_preheat
+        if last is None or time.monotonic() - last >= ttl:
+            self._run_preheat()
 
     def _cycle_settings(self, errors: list[str]) -> Settings:
         """Ajustes del ciclo, anotando el error pendiente de la web."""
@@ -216,6 +356,14 @@ class Pipeline:
                 self._conn, self._ai, settings.cluster, now
             ),
             cluster,
+        )
+        self._stage(
+            errors,
+            "titulares",
+            lambda: headlines.generate_titles(
+                self._conn, self._ai, settings, now
+            ),
+            0,
         )
         view_matches = self._stage(
             errors,
@@ -281,6 +429,9 @@ class Pipeline:
             lambda: storage.purge(
                 self._conn,
                 now - timedelta(days=settings.retention_days),
+                cycles_before=now - timedelta(
+                    days=settings.monitor.cycles_keep_days
+                ),
             ),
             None,
         )
@@ -335,6 +486,7 @@ class Pipeline:
                 _LOGGER.exception(
                     "Ciclo del pipeline falló de forma inesperada"
                 )
+            self._preheat_if_due()
             triggered = self._wake.wait(self._tick_s)
             if self._stop_event.is_set():
                 break
@@ -387,8 +539,38 @@ class Pipeline:
         if not due:
             return (), (), 0
 
-        outcomes = self._fetch_all(due, settings, errors)
-        return self._save_fetches(due, outcomes, now, errors)
+        proxy_config, proxy_client = self._proxy_client(settings, errors)
+        try:
+            outcomes = self._fetch_all(
+                due, settings, now, errors, proxy_client
+            )
+        finally:
+            if proxy_client is not None:
+                proxy_client.close()
+        return self._save_fetches(
+            due, outcomes, now, errors, settings, proxy_config
+        )
+
+    def _proxy_client(self, settings: Settings, errors: list[str]):
+        """Proxy guardado y cliente ya enganchado, si está activo."""
+        try:
+            proxy_config = proxy.get_config(self._conn)
+        except Exception as exc:
+            errors.append(f"proxy: {exc}")
+            return None, None
+        if proxy_config is None or not proxy_config.enabled:
+            return proxy_config, None
+        try:
+            client = proxy.build_client(
+                proxy_config,
+                settings.proxy,
+                self._config.settings.fetch.max_bytes,
+                self._proxy_transport,
+            )
+        except Exception as exc:
+            errors.append(f"proxy: {exc}")
+            return proxy_config, None
+        return proxy_config, client
 
     def _is_due(
         self,
@@ -407,26 +589,41 @@ class Pipeline:
         self,
         sources: list[models.SourceRow],
         settings: Settings,
+        now: datetime,
         errors: list[str],
+        proxy_client: object | None,
     ) -> dict[str, models.FetchOutcome]:
         """Descarga las fuentes en paralelo; el resultado se guarda después."""
         outcomes: dict[str, models.FetchOutcome] = {}
         try:
             with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
-                futures = {
-                    source.id: pool.submit(
+                started: dict[str, float] = {}
+                futures = {}
+                for source in sources:
+                    state = proxy.source_state(self._conn, source.id)
+                    plan = proxy.plan_for(
+                        source.proxy_mode, state, now, proxy_client
+                    )
+                    started[source.id] = time.monotonic()
+                    futures[source.id] = pool.submit(
                         fetcher.fetch_source,
                         source,
                         self._http,
                         settings.min_title_len,
+                        plan,
                     )
-                    for source in sources
-                }
                 for source in sources:
                     try:
-                        outcomes[source.id] = futures[source.id].result()
+                        outcome = futures[source.id].result()
                     except Exception as exc:
                         errors.append(f"recogida {source.id}: {exc}")
+                        continue
+                    latency = int(
+                        (time.monotonic() - started[source.id]) * 1000
+                    )
+                    outcomes[source.id] = replace(
+                        outcome, latency_ms=latency
+                    )
         except Exception as exc:
             errors.append(f"recogida: {exc}")
         return outcomes
@@ -437,6 +634,8 @@ class Pipeline:
         outcomes: dict[str, models.FetchOutcome],
         now: datetime,
         errors: list[str],
+        settings: Settings,
+        proxy_config: proxy.ProxyConfig | None,
     ) -> tuple[tuple[str, ...], tuple[str, ...], int]:
         """Guarda las recogidas desde el hilo del ciclo, no desde el pool."""
         fetched: list[str] = []
@@ -453,6 +652,7 @@ class Pipeline:
             except Exception as exc:
                 errors.append(f"recogida {source.id}: {exc}")
                 continue
+            self._remember_proxy(source, outcome, settings, proxy_config, now)
             if outcome.ok:
                 fetched.append(source.id)
                 new_articles += len(new_ids)
@@ -460,10 +660,51 @@ class Pipeline:
                 failed.append(source.id)
         return tuple(fetched), tuple(failed), new_articles
 
-    def _fetch_page_meta(self, settings: Settings) -> int:
+    def _remember_proxy(
+        self,
+        source: models.SourceRow,
+        outcome: models.FetchOutcome,
+        settings: Settings,
+        proxy_config: proxy.ProxyConfig | None,
+        now: datetime,
+    ) -> None:
+        """Salud del proxy y memoria del modo automático tras una recogida."""
+        active = proxy_config is not None and proxy_config.enabled
+        if active and outcome.via_proxy:
+            # Un código del medio (403, 404, 500...) no es un fallo del proxy:
+            # solo cuentan los errores de transporte, autenticación o resolución.
+            if outcome.ok or proxy.is_proxy_failure(outcome.error):
+                try:
+                    proxy.record_health(
+                        self._conn,
+                        ok=outcome.ok,
+                        now=now,
+                        latency_ms=outcome.latency_ms,
+                        error=None if outcome.ok else outcome.error,
+                    )
+                except Exception:
+                    _LOGGER.exception("No se pudo guardar la salud del proxy")
+        if source.proxy_mode != "auto":
+            return
+        try:
+            if outcome.direct_ok:
+                proxy.reset_direct_failures(self._conn, source.id)
+            elif active and outcome.direct_blocked:
+                proxy.register_direct_failure(
+                    self._conn, source.id, settings.proxy, now
+                )
+        except Exception:
+            _LOGGER.exception(
+                "No se pudo guardar la memoria del proxy de %s", source.id
+            )
+
+    def _fetch_page_meta(
+        self, settings: Settings, now: datetime, errors: list[str]
+    ) -> int:
         """Busca firmas e imágenes que faltan; guarda desde el hilo del ciclo.
 
-        Devuelve cuántas páginas no se pudieron leer.
+        Devuelve cuántas páginas no se pudieron leer. Los fallos al preparar el
+        proxy se anotan en los `errors` del ciclo.
         """
         limit = settings.author_fetch_max
         if limit <= 0:
@@ -477,34 +718,157 @@ class Pipeline:
             storage.GENERIC_IMAGE_WINDOW_DAYS,
         )
 
+        proxy_config, proxy_client = self._proxy_client(settings, errors)
+        modes = {
+            source.id: source.proxy_mode
+            for source in storage.list_sources(self._conn)
+        }
+        plans: dict[int, proxy.ProxyPlan | None] = {}
+        for article in articles:
+            mode = modes.get(article.source_id, "direct")
+            state = proxy.source_state(self._conn, article.source_id)
+            plan = proxy.plan_for(mode, state, now, proxy_client)
+            if proxy_client is None and plan.mode != "always":
+                plan = None
+            plans[article.id] = plan
+
         failures = 0
-        with ThreadPoolExecutor(max_workers=AUTHOR_FETCH_WORKERS) as pool:
-            futures = {
-                article.id: pool.submit(
-                    fetcher.fetch_page_meta, self._http, article.url
-                )
-                for article in articles
-            }
-            for article in articles:
-                try:
-                    meta = futures[article.id].result()
-                except Exception as exc:
-                    failures += 1
-                    _LOGGER.warning(
-                        "Página del artículo %s falló: %s", article.id, exc
-                    )
-                    continue
-                try:
-                    image = None if meta.image in generic else meta.image
-                    storage.set_page_meta(
-                        self._conn, article.id, meta.author, image
-                    )
-                except Exception:
-                    _LOGGER.exception(
-                        "No se pudieron guardar firma e imagen del artículo %s",
-                        article.id,
-                    )
+        try:
+            with ThreadPoolExecutor(
+                max_workers=AUTHOR_FETCH_WORKERS
+            ) as pool:
+                started: dict[int, float] = {}
+                futures = {}
+                for article in articles:
+                    started[article.id] = time.monotonic()
+                    plan = plans[article.id]
+                    if plan is None:
+                        futures[article.id] = pool.submit(
+                            fetcher.fetch_page_meta, self._http, article.url
+                        )
+                    else:
+                        futures[article.id] = pool.submit(
+                            fetcher.fetch_page_meta,
+                            self._http,
+                            article.url,
+                            plan,
+                        )
+                for article in articles:
+                    try:
+                        meta = futures[article.id].result()
+                    except Exception as exc:
+                        failures += 1
+                        _LOGGER.warning(
+                            "Página del artículo %s falló: %s",
+                            article.id,
+                            exc,
+                        )
+                        continue
+                    if (
+                        meta.via_proxy
+                        and proxy_config is not None
+                        and proxy_config.enabled
+                        and (
+                            meta.proxy_error is None
+                            or proxy.is_proxy_failure(meta.proxy_error)
+                        )
+                    ):
+                        latency = int(
+                            (time.monotonic() - started[article.id])
+                            * 1000
+                        )
+                        try:
+                            proxy.record_health(
+                                self._conn,
+                                ok=meta.proxy_error is None,
+                                now=now,
+                                latency_ms=latency,
+                                error=meta.proxy_error,
+                            )
+                        except Exception:
+                            _LOGGER.exception(
+                                "No se pudo guardar la salud del proxy"
+                            )
+                    try:
+                        image = None if meta.image in generic else meta.image
+                        storage.set_page_meta(
+                            self._conn, article.id, meta.author, image
+                        )
+                    except Exception:
+                        _LOGGER.exception(
+                            "No se pudieron guardar firma e imagen del "
+                            "artículo %s",
+                            article.id,
+                        )
+        finally:
+            if proxy_client is not None:
+                proxy_client.close()
         return failures
+
+    def _maybe_weekly(self, settings: Settings, now: datetime) -> bool:
+        """Genera el resumen semanal que falte (domingo a la hora fijada)."""
+        latest = storage.latest_weekly_digest(self._conn)
+        latest_day = latest["day"] if latest is not None else None
+        due = weekly.weekly_due(now, latest_day, settings)
+        if due is None:
+            return False
+        items = weekly.build_weekly(self._conn, due, settings)
+        if not items:
+            # Sin noticias en varios medios (base nueva): nada que guardar.
+            return False
+        storage.save_weekly_digest(self._conn, due.date(), now, items)
+        if settings.x_post_weekly and self._x_ready():
+            try:
+                xbot.enqueue_weekly_report(
+                    self._conn, items, self._config.public_url, now
+                )
+            except Exception:
+                _LOGGER.exception("No se pudo encolar el informe semanal en X")
+        return True
+
+    def _x_ready(self) -> bool:
+        """¿Hay credenciales o cookies para publicar en X?"""
+        if self._config.x_mode == "twikit":
+            return xbot.twikit_ready(
+                self._config.x_username,
+                self._config.x_password,
+                self._config.data_dir / "x_cookies.json",
+            )
+        return xbot.is_active(xbot.get_config(self._conn))
+
+    def _post_x(self, settings: Settings, now: datetime) -> int:
+        """Publica la cola del bot de X según el modo configurado."""
+        if self._config.x_mode == "twikit":
+            username = self._config.x_username
+            password = self._config.x_password
+            cookies_path = self._config.data_dir / "x_cookies.json"
+            if not xbot.twikit_ready(username, password, cookies_path):
+                return 0
+            config_now = xbot.get_config(self._conn)
+            limit = (
+                config_now.daily_limit
+                if config_now is not None
+                else settings.x_daily_limit
+            )
+            return xbot.post_due_twikit(
+                self._conn,
+                now,
+                username=username,
+                password=password,
+                email=self._config.x_email,
+                totp_secret=self._config.x_totp_secret,
+                proxy=self._config.x_proxy or None,
+                cookies_path=cookies_path,
+                daily_limit=limit,
+            )
+        config_now = xbot.get_config(self._conn)
+        if not xbot.is_active(config_now):
+            return 0
+        client = xbot.create_client()
+        try:
+            return xbot.post_due(self._conn, client, now)
+        finally:
+            client.close()
 
     def _maybe_digest(self, settings: Settings, now: datetime) -> bool:
         """Genera el resumen diario global con los ajustes del administrador."""
@@ -519,7 +883,14 @@ class Pipeline:
         latest = userdata.latest_digest(self._conn)
         if not digest.digest_due(now, effective.digest_hour, latest):
             return False
-        digest.generate_digest(
+        item = digest.generate_digest(
             self._conn, self._ai, effective, now, user_id
         )
+        if settings.x_post_digest and self._x_ready():
+            try:
+                xbot.enqueue_daily_report(
+                    self._conn, item, self._config.public_url, now
+                )
+            except Exception:
+                _LOGGER.exception("No se pudo encolar el informe diario en X")
         return True

@@ -29,6 +29,20 @@ services:
       # Volumen con nombre (escribe el usuario 1000); LAREDACCION_DATA_PATH permite una ruta del equipo.
       - ${LAREDACCION_DATA_PATH:-laredaccion_datos}:/data
 
+  tunnel:
+    # SOCKS5 hacia el servidor configurado, para que twikit salga por otra IP.
+    # Solo arranca con --profile twikit; ver deploy/README.md.
+    build: deploy/tunnel
+    image: laredaccion-tunnel:latest
+    profiles: ["twikit"]
+    init: true
+    restart: unless-stopped
+    environment:
+      TUNNEL_HOST: ${LAREDACCION_TUNNEL_HOST:-}
+      TUNNEL_PORT: ${LAREDACCION_TUNNEL_PORT:-22}
+    volumes:
+      - ./tunnel:/tunnel:ro
+
   caddy:
     image: caddy:2.10-alpine
     container_name: laredaccion-caddy

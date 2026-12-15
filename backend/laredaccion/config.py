@@ -40,6 +40,18 @@ _RANGE_LIMITS: dict[str, tuple[int, int]] = {
     "generic_image_min_articles": (0, 1000),
     "snapshot_grace_min": (1, 1440),
     "snapshot_limit": (1, 200),
+    "read_cache_ttl_s": (1, 86400),
+    "read_cache_max_mb": (1, 4096),
+    "headline_min_sources": (1, 100),
+    "headline_min_interval_min": (0, 1440),
+    "headline_max_per_cycle": (1, 1000),
+    "headline_batch_size": (1, 100),
+    "headline_max_words": (1, 100),
+    "public_api_rate_per_hour": (1, 100000),
+    "weekly_digest_weekday": (0, 6),
+    "weekly_digest_hour": (0, 23),
+    "weekly_digest_size": (1, 100),
+    "x_daily_limit": (0, 1000),
 }
 _OVERRIDE_KEYS = (
     "cadence_min",
@@ -52,10 +64,20 @@ _OVERRIDE_KEYS = (
     "opinion_per_source_max",
     "author_fetch_max",
     "generic_image_min_articles",
+    "alerts_email",
+    "headline_min_sources",
+    "headline_min_interval_min",
+    "headline_regen_growth",
+    "headline_max_per_cycle",
+    "headline_batch_size",
+    "headline_max_words",
+    "public_api_rate_per_hour",
+    "x_post_digest",
+    "x_post_weekly",
 )
 USER_OVERRIDE_KEYS = ("profile_text", "weights")
 # Claves de `user_settings` que no son ajustes y por eso no se aplican aquí.
-_USER_DATA_KEYS = ("excluded_sources",)
+_USER_DATA_KEYS = ("excluded_sources", "source_order")
 ADMIN_OVERRIDE_KEYS = (
     "cadence_min",
     "feed_window_hours",
@@ -65,6 +87,16 @@ ADMIN_OVERRIDE_KEYS = (
     "digest_hour",
     "author_fetch_max",
     "generic_image_min_articles",
+    "alerts_email",
+    "headline_min_sources",
+    "headline_min_interval_min",
+    "headline_regen_growth",
+    "headline_max_per_cycle",
+    "headline_batch_size",
+    "headline_max_words",
+    "public_api_rate_per_hour",
+    "x_post_digest",
+    "x_post_weekly",
 )
 _T = TypeVar("_T")
 
@@ -116,10 +148,10 @@ class AISettings:
 class ClusterParams:
     """Umbrales y ventana del agrupador de historias."""
 
-    same_threshold: float = 0.75
+    same_threshold: float = 0.85
     doubt_threshold: float = 0.55
     window_hours: int = 48
-    merge_threshold: float = 0.85
+    merge_threshold: float = 0.75
 
 
 @dataclass(frozen=True)
@@ -164,6 +196,31 @@ class FetchSettings:
 
 
 @dataclass(frozen=True)
+class ProxySettings:
+    """Ajustes del proxy de descarga."""
+
+    stick_after: int = 2
+    stick_hours: float = 6.0
+    timeout_s: float = 25.0
+
+
+@dataclass(frozen=True)
+class MonitorSettings:
+    """Umbrales de las luces del monitor de estado."""
+
+    stale_factor: float = 3
+    fail_streak_error: int = 3
+    success_warn_pct: float = 90
+    low_items_ratio: float = 0.5
+    cycle_stale_min: float = 5
+    pending_ai_warn: int = 200
+    budget_warn_pct: float = 75
+    budget_error_pct: float = 90
+    cycles_keep_days: int = 30
+    alert_cooldown_hours: float = 6.0
+
+
+@dataclass(frozen=True)
 class Settings:
     """Ajustes generales editables desde la web."""
 
@@ -172,20 +229,45 @@ class Settings:
     weights: RankWeights = RankWeights()
     retention_days: int = 30
     digest_hour: int = 7
+    # Publicar en X el informe diario y el semanal al generarse.
+    x_post_digest: bool = False
+    x_post_weekly: bool = False
     feed_window_hours: int = 36
     opinion_window_hours: int = 48
     opinion_per_source_max: int = 3
     author_fetch_max: int = 150
     generic_image_min_articles: int = 3
+    alerts_email: bool = True
     min_title_len: int = 25
     snapshot_hours: tuple[int, ...] = (2, 8, 14, 20)
     snapshot_grace_min: int = 90
     snapshot_limit: int = 60
+    read_cache_ttl_s: int = 600
+    read_cache_max_mb: int = 64
+    # Titulares generados por IA: medios mínimos, intervalo entre pasadas,
+    # crecimiento que fuerza regenerar, tope por ciclo, lote y palabras máximas.
+    headline_min_sources: int = 1
+    headline_min_interval_min: int = 60
+    headline_regen_growth: float = 0.3
+    headline_max_per_cycle: int = 40
+    headline_batch_size: int = 10
+    headline_max_words: int = 18
+    # Peticiones por hora que se admiten de cada clave de la API pública.
+    public_api_rate_per_hour: int = 600
+    # Resumen semanal: día de la semana (0 = lunes, 6 = domingo), hora local de
+    # Madrid en que se genera y grupos como máximo.
+    weekly_digest_weekday: int = 6
+    weekly_digest_hour: int = 9
+    weekly_digest_size: int = 10
+    # Tuits como máximo al día del bot de X.
+    x_daily_limit: int = 10
     half_lives_h: dict[str, float] = field(default_factory=_default_half_lives)
     cluster: ClusterParams = ClusterParams()
     interest: InterestParams = InterestParams()
     views: ViewParams = ViewParams()
     fetch: FetchSettings = FetchSettings()
+    proxy: ProxySettings = ProxySettings()
+    monitor: MonitorSettings = MonitorSettings()
 
 
 @dataclass(frozen=True)
@@ -204,6 +286,15 @@ class Config:
     admin_username: str | None = None
     admin_email: str | None = None
     smtp: SmtpSettings | None = None
+    # LAREDACCION_COLLECTION_DISABLED=1: no arranca la recogida (copia beta que solo lee).
+    collection_disabled: bool = False
+    # Publicación en X: "api" (OAuth 1.0a) o "twikit" (API interna por el túnel).
+    x_mode: str = "api"
+    x_username: str | None = None
+    x_email: str | None = None
+    x_password: str | None = None
+    x_totp_secret: str | None = None
+    x_proxy: str = ""
 
 
 def load_config(config_dir: Path, env: Mapping[str, str]) -> Config:
@@ -236,6 +327,12 @@ def load_config(config_dir: Path, env: Mapping[str, str]) -> Config:
     admin_username = env.get("LAREDACCION_ADMIN_USERNAME") or None
     admin_email = env.get("LAREDACCION_ADMIN_EMAIL") or None
     smtp = _build_smtp(env)
+    collection_disabled = env.get("LAREDACCION_COLLECTION_DISABLED") == "1"
+    x_mode = (env.get("LAREDACCION_X_MODE") or "api").strip().lower()
+    if x_mode not in ("api", "twikit"):
+        raise ConfigError(
+            "LAREDACCION_X_MODE tiene que ser 'api' o 'twikit'"
+        )
 
     return Config(
         sources=sources,
@@ -248,8 +345,15 @@ def load_config(config_dir: Path, env: Mapping[str, str]) -> Config:
         provider_env_keys=provider_env_keys,
         public_url=public_url,
         admin_username=admin_username,
+        collection_disabled=collection_disabled,
         admin_email=admin_email,
         smtp=smtp,
+        x_mode=x_mode,
+        x_username=env.get("LAREDACCION_X_USERNAME") or None,
+        x_email=env.get("LAREDACCION_X_EMAIL") or None,
+        x_password=env.get("LAREDACCION_X_PASSWORD") or None,
+        x_totp_secret=env.get("LAREDACCION_X_TOTP_SECRET") or None,
+        x_proxy=env.get("LAREDACCION_X_PROXY") or "",
     )
 
 
@@ -281,6 +385,11 @@ def _build_smtp(env: Mapping[str, str]) -> SmtpSettings | None:
         sender=sender,
         tls=tls,
     )
+
+
+def range_limits(key: str) -> tuple[int, int]:
+    """Mínimo y máximo admitidos para un ajuste entero con rango."""
+    return _RANGE_LIMITS[key]
 
 
 def override_role(key: str) -> str:
@@ -325,6 +434,16 @@ def settings_to_dict(settings: Settings) -> dict:
         "opinion_per_source_max": settings.opinion_per_source_max,
         "author_fetch_max": settings.author_fetch_max,
         "generic_image_min_articles": settings.generic_image_min_articles,
+        "alerts_email": settings.alerts_email,
+        "x_post_digest": settings.x_post_digest,
+        "x_post_weekly": settings.x_post_weekly,
+        "headline_min_sources": settings.headline_min_sources,
+        "headline_min_interval_min": settings.headline_min_interval_min,
+        "headline_regen_growth": settings.headline_regen_growth,
+        "headline_max_per_cycle": settings.headline_max_per_cycle,
+        "headline_batch_size": settings.headline_batch_size,
+        "headline_max_words": settings.headline_max_words,
+        "public_api_rate_per_hour": settings.public_api_rate_per_hour,
     }
 
 
@@ -413,9 +532,23 @@ def _build_settings(data: Mapping[str, Any]) -> Settings:
         "opinion_per_source_max",
         "author_fetch_max",
         "generic_image_min_articles",
+        "alerts_email",
         "min_title_len",
         "snapshot_grace_min",
         "snapshot_limit",
+        "read_cache_ttl_s",
+        "read_cache_max_mb",
+        "headline_min_sources",
+        "headline_min_interval_min",
+        "headline_regen_growth",
+        "headline_max_per_cycle",
+        "headline_batch_size",
+        "headline_max_words",
+        "public_api_rate_per_hour",
+        "weekly_digest_weekday",
+        "weekly_digest_hour",
+        "weekly_digest_size",
+        "x_daily_limit",
     )
     changes: dict[str, Any] = {
         key: data[key] for key in simple_keys if key in data
@@ -429,7 +562,7 @@ def _build_settings(data: Mapping[str, Any]) -> Settings:
         changes["weights"] = _merge_weights(base.weights, data["weights"])
     if "half_lives_h" in data:
         changes["half_lives_h"] = dict(data["half_lives_h"])
-    for key in ("cluster", "interest", "views", "fetch"):
+    for key in ("cluster", "interest", "views", "fetch", "proxy", "monitor"):
         if key in data:
             changes[key] = _merge_dataclass(getattr(base, key), data[key], key)
 
@@ -567,12 +700,21 @@ def _validate_settings(settings: Settings) -> None:
         ):
             raise ConfigError(f"{key}={value} fuera de rango {low}..{high}")
 
+    for key in ("x_post_digest", "x_post_weekly"):
+        if not isinstance(getattr(settings, key), bool):
+            raise ConfigError(f"{key} debe ser verdadero o falso")
     if not isinstance(settings.profile_text, str):
         raise ConfigError("profile_text debe ser texto")
     if len(settings.profile_text) > 2000:
         raise ConfigError(
             "profile_text no puede pasar de 2000 caracteres"
         )
+
+    growth = settings.headline_regen_growth
+    if isinstance(growth, bool) or not isinstance(growth, (int, float)):
+        raise ConfigError("headline_regen_growth debe ser un número")
+    if growth < 0:
+        raise ConfigError("headline_regen_growth no puede ser negativo")
 
     hours = settings.snapshot_hours
     if not isinstance(hours, tuple):
@@ -598,6 +740,45 @@ def _validate_settings(settings: Settings) -> None:
     _validate_dataclass_types(settings.interest, "interest")
     _validate_dataclass_types(settings.views, "views")
     _validate_dataclass_types(settings.fetch, "fetch")
+    _validate_dataclass_types(settings.proxy, "proxy")
+    _validate_dataclass_types(settings.monitor, "monitor")
+
+    if not isinstance(settings.alerts_email, bool):
+        raise ConfigError("alerts_email debe ser true o false")
+    if settings.proxy.stick_after < 1:
+        raise ConfigError("proxy.stick_after debe ser 1 o más")
+    if settings.proxy.stick_hours <= 0:
+        raise ConfigError("proxy.stick_hours debe ser mayor que 0")
+    if settings.proxy.timeout_s <= 0:
+        raise ConfigError("proxy.timeout_s debe ser mayor que 0")
+
+    monitor = settings.monitor
+    if monitor.stale_factor <= 0:
+        raise ConfigError("monitor.stale_factor debe ser mayor que 0")
+    if monitor.fail_streak_error < 1:
+        raise ConfigError("monitor.fail_streak_error debe ser 1 o más")
+    if not 0 <= monitor.success_warn_pct <= 100:
+        raise ConfigError("monitor.success_warn_pct debe estar entre 0 y 100")
+    if not 0 <= monitor.low_items_ratio <= 1:
+        raise ConfigError("monitor.low_items_ratio debe estar entre 0 y 1")
+    if monitor.cycle_stale_min <= 0:
+        raise ConfigError("monitor.cycle_stale_min debe ser mayor que 0")
+    if monitor.pending_ai_warn < 0:
+        raise ConfigError("monitor.pending_ai_warn no puede ser negativo")
+    if not 0 <= monitor.budget_warn_pct <= 100:
+        raise ConfigError("monitor.budget_warn_pct debe estar entre 0 y 100")
+    if not 0 <= monitor.budget_error_pct <= 100:
+        raise ConfigError("monitor.budget_error_pct debe estar entre 0 y 100")
+    if monitor.budget_warn_pct > monitor.budget_error_pct:
+        raise ConfigError(
+            "monitor.budget_warn_pct debe ser <= budget_error_pct"
+        )
+    if monitor.cycles_keep_days < 1:
+        raise ConfigError("monitor.cycles_keep_days debe ser 1 o más")
+    if monitor.alert_cooldown_hours < 0:
+        raise ConfigError(
+            "monitor.alert_cooldown_hours no puede ser negativo"
+        )
 
     if settings.fetch.max_bytes <= 0:
         raise ConfigError("fetch.max_bytes debe ser mayor que 0")

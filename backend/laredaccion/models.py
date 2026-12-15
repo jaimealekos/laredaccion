@@ -45,6 +45,16 @@ SCOPES: tuple[str, ...] = ("madrid", "espana", "internacional")
 CATEGORIES: tuple[str, ...] = ("general", "deportes")
 EVENT_TYPES: tuple[str, ...] = ("impression", "open", "return", "expand")
 
+# Línea ideológica de un medio, en el orden en que se presentan.
+IDEOLOGIES: dict[str, str] = {
+    "izquierda": "Izquierda",
+    "centroizquierda": "Centroizquierda",
+    "centro": "Centro",
+    "centroderecha": "Centroderecha",
+    "derecha": "Derecha",
+}
+UNASSIGNED_IDEOLOGY_LABEL = "Sin asignar"
+
 # Nombres legibles para la web y las explicaciones.
 TOPIC_LABELS: dict[str, str] = {
     "politica_nacional": "Política nacional",
@@ -121,6 +131,8 @@ class SourceRow:
     cadence_min: int | None
     origin: str = "config"
     removed: bool = False
+    proxy_mode: str = "auto"
+    ideology: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +165,8 @@ class RawItem:
     position: int | None
     heading_level: int | None
     author: str | None = None
+    # Vía por la que llegó el titular: "home" (portada HTML) o "rss".
+    origin: str = "rss"
 
 
 @dataclass(frozen=True)
@@ -162,6 +176,10 @@ class FetchOutcome:
     ok: bool
     error: str | None
     items: tuple[RawItem, ...]
+    via_proxy: bool = False
+    direct_ok: bool = False
+    direct_blocked: bool = False
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -209,6 +227,30 @@ class StoryRef:
     title: str
     centroid: np.ndarray
     updated_at: datetime
+    topic: str | None = None
+
+
+@dataclass(frozen=True)
+class HeadlineSource:
+    """Titular de un medio dentro de una historia, para generar el titular."""
+
+    source_id: str
+    source_name: str
+    title: str
+
+
+@dataclass(frozen=True)
+class HeadlineCandidate:
+    """Historia candidata a titular generado, con su estado y sus titulares."""
+
+    id: int
+    n_sources: int
+    gen_title: str | None
+    gen_title_at: datetime | None
+    gen_title_sources: int | None
+    gen_title_facts: tuple[str, ...]
+    gen_title_tried_at: datetime | None
+    sources: tuple[HeadlineSource, ...]
 
 
 @dataclass(frozen=True)
@@ -232,6 +274,13 @@ class StoryBundle:
     articles: tuple[Article, ...]
     appearances: tuple[Appearance, ...]
     source_names: dict[str, str]
+    # Hora de cada medio en la historia completa, antes de quitar los medios
+    # excluidos por el lector: el orden temporal se calcula sobre todos.
+    # `None` = se calcula con `articles`.
+    source_times: dict[str, datetime] | None = None
+    # Titular generado por IA a partir de los titulares de todos los medios.
+    generated_title: str | None = None
+    generated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +291,29 @@ class NewEvent:
     type: str
     ms: int
     ts: datetime
+
+
+def _plain_text(value: str | None) -> str:
+    """Minúsculas y sin tildes."""
+    if not value:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(
+        character for character in decomposed if not unicodedata.combining(character)
+    ).lower()
+
+
+def is_opinion(article: Article) -> bool:
+    """¿Es un artículo de opinión?
+
+    Lo es si la IA lo etiquetó como tal, si su URL contiene `/opinion/` o si su
+    sección empieza por «opini» (sin mayúsculas ni tildes).
+    """
+    if article.kind == "opinion":
+        return True
+    if "/opinion/" in article.url:
+        return True
+    return _plain_text(article.section).startswith("opini")
 
 
 @dataclass(frozen=True)
@@ -365,6 +437,14 @@ class UsageProjection:
 
 
 @dataclass(frozen=True)
+class UsageKindDay:
+    """Consumo de un día del mes, desglosado por tipo de llamada."""
+
+    day: str
+    by_kind: dict[str, UsageBucket]
+
+
+@dataclass(frozen=True)
 class UsageReport:
     """Consumo de IA para la web, en días y meses de Madrid."""
 
@@ -376,6 +456,7 @@ class UsageReport:
     by_model: tuple[UsageBucket, ...]
     by_provider: tuple[UsageBucket, ...]
     projection: UsageProjection
+    month_kinds_by_day: tuple[UsageKindDay, ...] = ()
 
 
 @dataclass(frozen=True)

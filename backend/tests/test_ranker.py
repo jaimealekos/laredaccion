@@ -605,3 +605,32 @@ def test_story_view_devuelve_historia_puntuada_y_propaga_keyerror(
             ranker.story_view(conn, Settings(), 9999, NOW)
     finally:
         conn.close()
+
+
+def test_build_feed_general_excluye_historias_de_opinion(tmp_path):
+    conn = _database(tmp_path)
+    try:
+        news_id = _seed_story(conn, "gen", 1, "Noticia", NOW)
+        opinion_id = _seed_story(
+            conn, "gen", 2, "Opinión", NOW, kind="opinion"
+        )
+        mixed_id = _seed_story(conn, "gen", 3, "Noticia con opinión", NOW)
+        opinion_in_mixed = _seed_story(
+            conn, "gen", 4, "Columna", NOW, kind="opinion"
+        )
+        column_id = conn.execute(
+            "SELECT id FROM articles WHERE story_id = ?", (opinion_in_mixed,)
+        ).fetchone()["id"]
+        storage.assign_story(conn, column_id, mixed_id)
+
+        feed = ranker.build_feed(conn, Settings(), "general", NOW, 10, 0)
+        by_id = {item.bundle.id: item for item in feed}
+
+        assert news_id in by_id
+        assert mixed_id in by_id
+        assert opinion_id not in by_id
+        assert "Columna" not in [
+            article.title for article in by_id[mixed_id].bundle.articles
+        ]
+    finally:
+        conn.close()

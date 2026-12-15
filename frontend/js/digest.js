@@ -1,8 +1,17 @@
 /* Funciones puras del resumen del día: pasar el resumen a secciones y viñetas
    con sus medios, sin las listas de medios que la IA escribe entre paréntesis. */
 
-// «(16 medios: El País, ABC, …)» o «(1 medio: Marca)».
+// «(16 medios: El País, ABC)», «(12 medios)» y «13 medios (El País, ABC)».
 const SOURCE_LIST = /\s*\((\d+)\s+medios?:\s*([^)]*)\)/g;
+const SOURCE_COUNT = /\s*\(\d+\s+medios?\)/g;
+const SOURCE_NAMES_AFTER_COUNT = /\s*(\d+\s+medios?)\s*\(([^)]*)\)/g;
+
+function addNames(names, list) {
+  for (const name of String(list).split(/,|\sy\s/)) {
+    const trimmed = name.trim();
+    if (trimmed && !names.includes(trimmed)) names.push(trimmed);
+  }
+}
 
 const DAY_TITLE = new Intl.DateTimeFormat("es-ES", {
   weekday: "long",
@@ -22,13 +31,15 @@ export function digestDayLabel(day) {
 /** Quita las listas de medios entre paréntesis; devuelve el texto y los nombres citados. */
 export function stripSourceLists(text) {
   const names = [];
-  const clean = String(text ?? "").replace(SOURCE_LIST, (_, _count, list) => {
-    for (const name of list.split(",")) {
-      const trimmed = name.trim();
-      if (trimmed && !names.includes(trimmed)) names.push(trimmed);
-    }
+  let clean = String(text ?? "").replace(SOURCE_LIST, (_, _count, list) => {
+    addNames(names, list);
     return "";
   });
+  clean = clean.replace(SOURCE_NAMES_AFTER_COUNT, (_, count, list) => {
+    addNames(names, list);
+    return ` ${count}`;
+  });
+  clean = clean.replace(SOURCE_COUNT, "");
   return { text: clean.replace(/\s+([.;,])/g, "$1").trim(), names };
 }
 

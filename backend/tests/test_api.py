@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from laredaccion import accounts, models, storage, userdata
 from laredaccion.api import create_app
 from laredaccion.config import AISettings, Config, Settings, apply_overrides
+from laredaccion.readcache import ReadCache
 
 UTC = timezone.utc
 _DIMS = 1024
@@ -34,6 +35,9 @@ _ARTICLE_KEYS = {
     "position",
     "story_id",
     "author",
+    "source_first_seen",
+    "ideology",
+    "title_changed",
 }
 _STORY_KEYS = {
     "id",
@@ -46,6 +50,9 @@ _STORY_KEYS = {
     "explanation",
     "lead",
     "articles",
+    "summary",
+    "generated_title",
+    "cadence_min",
 }
 _OPINION_ITEM_KEYS = _ARTICLE_KEYS | {"score"}
 ADMIN_PASSWORD = "admin-secreto"
@@ -149,6 +156,7 @@ def _make(
     source_ids=("elpais", "elmundo"),
     with_story=True,
     custom_view=True,
+    read_cache=None,
 ):
     """Prepara base, app y cliente con dos fuentes y una historia."""
     db_path = tmp_path / "laredaccion.db"
@@ -204,7 +212,9 @@ def _make(
     config = _config(tmp_path, sources, frontend_dir)
     fake_ai = FakeAI() if ai == "fake" else None
     pipeline = FakePipeline(config, db_path)
-    app = create_app(config, db_path, pipeline, fake_ai)
+    app = create_app(
+        config, db_path, pipeline, fake_ai, read_cache=read_cache
+    )
     context = SimpleNamespace(
         app=app,
         db_path=db_path,
@@ -215,6 +225,7 @@ def _make(
         ai=fake_ai,
         config=config,
         admin_id=admin.id,
+        read_cache=read_cache,
     )
     client = TestClient(app)
     login = client.post(
@@ -225,8 +236,8 @@ def _make(
     return client, context
 
 
-def _add_opinion(db_path, *, source_id="elpais", position=2):
-    now = datetime.now(UTC)
+def _add_opinion(db_path, *, source_id="elpais", position=2, age_hours=0):
+    now = datetime.now(UTC) - timedelta(hours=age_hours)
     conn = storage.connect(db_path)
     try:
         ids = storage.record_fetch(
@@ -394,6 +405,68 @@ def test_settings_cadencia_invalida_no_guarda_y_valida_si(tmp_path):
     assert accepted.status_code == 200
     assert accepted.json()["cadence_min"] == 15
     assert client.get("/api/v1/settings").json()["cadence_min"] == 15
+
+
+def test_settings_incluye_y_guarda_los_ajustes_de_titulares(tmp_path):
+    client, _ = _make(tmp_path)
+
+    defaults = client.get("/api/v1/settings").json()
+    assert defaults["headline_min_sources"] == 1
+    assert defaults["headline_min_interval_min"] == 60
+    assert defaults["headline_regen_growth"] == 0.3
+    assert defaults["headline_max_per_cycle"] == 40
+    assert defaults["headline_batch_size"] == 10
+    assert defaults["headline_max_words"] == 18
+
+    response = client.patch(
+        "/api/v1/settings",
+        json={
+            "headline_min_sources": 3,
+            "headline_regen_growth": 0.5,
+            "headline_max_words": 12,
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["headline_min_sources"] == 3
+    assert body["headline_regen_growth"] == 0.5
+    assert body["headline_max_words"] == 12
+
+    invalid = client.patch(
+        "/api/v1/settings", json={"headline_regen_growth": -1}
+    )
+    assert invalid.status_code == 400
+
+
+def test_patch_settings_invalida_despues_de_guardar(tmp_path, monkeypatch):
+    cache = ReadCache()
+    events = []
+    original_set_user = userdata.set_user_overrides
+    original_invalidate_all = cache.invalidate_all
+
+    def set_user_overrides(conn, user_id, overrides):
+        events.append("guardar_usuario")
+        return original_set_user(conn, user_id, overrides)
+
+    def invalidate_all():
+        events.append("invalidar")
+        original_invalidate_all()
+
+    monkeypatch.setattr(userdata, "set_user_overrides", set_user_overrides)
+    monkeypatch.setattr(cache, "invalidate_all", invalidate_all)
+    client, _ = _make(tmp_path, read_cache=cache)
+
+    response = client.patch(
+        "/api/v1/settings",
+        json={
+            "feed_window_hours": 12,
+            "profile_text": "perfil nuevo",
+        },
+    )
+
+    assert response.status_code == 200
+    assert events == ["guardar_usuario", "invalidar"]
 
 
 def test_sources_actualiza_enabled_y_404_si_no_existe(tmp_path):
@@ -891,6 +964,8 @@ def test_source_front_devuelve_la_ultima_recogida_y_404(tmp_path):
         "name": "Elpais",
         "category": "general",
         "home_url": "https://elpais.example",
+        "ideology": None,
+        "ideology_label": "Sin asignar",
     }
     assert body["fetched_at"] is not None
     assert len(body["items"]) == 1
@@ -931,6 +1006,16 @@ def test_ai_usage_devuelve_dias_meses_y_proyeccion(tmp_path):
     assert len(body["year"]) == 12
     assert body["by_kind"][0]["key"] == "digest"
     assert body["by_model"][0]["key"] == "modelo"
+    assert len(body["month_kinds_by_day"]) >= 28
+    today = next(
+        day
+        for day in body["month_kinds_by_day"]
+        if "digest" in day["by_kind"]
+    )
+    assert today["by_kind"]["digest"]["calls"] == 1
+    assert today["by_kind"]["digest"]["prompt_tokens"] == 10
+    assert today["by_kind"]["digest"]["completion_tokens"] == 5
+    assert today["by_kind"]["digest"]["usd"] == 0.5
     assert set(body["projection"]) == {
         "month",
         "spent_usd",
@@ -958,6 +1043,25 @@ def test_opinion_devuelve_articulos_con_score_y_position(tmp_path):
     assert isinstance(item["score"], float)
 
 
+def test_opinion_con_sesion_no_usa_los_ajustes_del_usuario(tmp_path):
+    client, context = _make(tmp_path)
+    _add_opinion(context.db_path, age_hours=2)
+    conn = storage.connect(context.db_path)
+    try:
+        # Un ajuste guardado como de usuario no debe cambiar Opinión: con
+        # sesión se usan los ajustes del pipeline, como antes.
+        userdata.set_user_overrides(
+            conn, context.admin_id, {"opinion_window_hours": 1}
+        )
+    finally:
+        conn.close()
+
+    response = client.get("/api/v1/opinion")
+
+    assert response.status_code == 200
+    assert len(response.json()["items"]) == 1
+
+
 def test_opinion_limit_fuera_de_rango_400(tmp_path):
     client, _ = _make(tmp_path)
 
@@ -981,3 +1085,268 @@ def test_ai_account_sin_clave_devuelve_error_por_proveedor(tmp_path):
     ]
     assert body["providers"][0]["windows"] == []
     assert "Falta la clave" in body["providers"][0]["error"]
+
+
+def test_cache_anonima_reutiliza_y_bump_sirve_el_viejo_y_recalcula(tmp_path):
+    cache = ReadCache(executor=lambda task: task())
+    client, context = _make(tmp_path, read_cache=cache)
+    anonymous = TestClient(context.app)
+
+    first = anonymous.get("/api/v1/stories", params={"view": "general"})
+    assert first.status_code == 200
+    lead_id = first.json()["items"][0]["lead"]["id"]
+
+    conn = storage.connect(context.db_path)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE articles SET title = 'Titulo cambiado' WHERE id = ?",
+                (lead_id,),
+            )
+    finally:
+        conn.close()
+
+    cached = anonymous.get("/api/v1/stories", params={"view": "general"})
+    assert cached.json() == first.json()
+
+    cache.bump()
+
+    still_old = anonymous.get("/api/v1/stories", params={"view": "general"})
+    assert still_old.json() == cached.json()
+
+    updated = anonymous.get("/api/v1/stories", params={"view": "general"})
+    assert updated.json()["items"][0]["lead"]["title"] == "Titulo cambiado"
+    assert updated.json() != cached.json()
+
+
+def test_las_peticiones_con_sesion_usan_la_cache_de_su_ambito(tmp_path):
+    cache = ReadCache()
+    client, context = _make(tmp_path, read_cache=cache)
+    calls = []
+    original = cache.get_or_create
+
+    def recording(key, ttl_s, factory, scope=None):
+        calls.append((key, scope))
+        return original(key, ttl_s, factory, scope=scope)
+
+    cache.get_or_create = recording
+
+    assert client.get(
+        "/api/v1/stories", params={"view": "general"}
+    ).status_code == 200
+    assert client.get("/api/v1/opinion").status_code == 200
+
+    assert any(
+        isinstance(key, tuple)
+        and key[0] == "stories"
+        and scope == context.admin_id
+        for key, scope in calls
+    )
+    assert any(
+        isinstance(key, tuple)
+        and key[0] == "opinion"
+        and scope == context.admin_id
+        for key, scope in calls
+    )
+
+    anonymous = TestClient(context.app)
+    anonymous.get("/api/v1/stories", params={"view": "general"})
+
+    assert any(
+        isinstance(key, tuple)
+        and key[0] == "stories"
+        and scope is None
+        for key, scope in calls
+    )
+
+
+def test_las_escrituras_de_administracion_invalidan_la_cache(tmp_path):
+    cache = ReadCache()
+    client, context = _make(tmp_path, read_cache=cache)
+    anonymous = TestClient(context.app)
+    anonymous.get("/api/v1/stories", params={"view": "general"})
+
+    before = cache.version
+    created = client.post(
+        "/api/v1/sources",
+        json={
+            "id": "nuevo",
+            "name": "Nuevo",
+            "category": "general",
+            "home_url": "https://nuevo.example",
+            "rss_urls": ["https://nuevo.example/rss"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert cache.version > before
+
+    before = cache.version
+    patched = client.patch(
+        "/api/v1/sources/nuevo", json={"enabled": False}
+    )
+    assert patched.status_code == 200
+    assert cache.version > before
+
+    before = cache.version
+    deleted = client.delete("/api/v1/sources/nuevo")
+    assert deleted.status_code == 204
+    assert cache.version > before
+
+    before = cache.version
+    settings = client.patch(
+        "/api/v1/settings", json={"feed_window_hours": 12}
+    )
+    assert settings.status_code == 200
+    assert cache.version > before
+
+
+def test_patch_sources_ideologia_valida_la_guarda_y_la_puede_borrar(tmp_path):
+    client, _ = _make(tmp_path)
+
+    response = client.patch(
+        "/api/v1/sources/elpais", json={"ideology": "centroderecha"}
+    )
+    assert response.status_code == 200
+    assert response.json()["ideology"] == "centroderecha"
+    assert response.json()["ideology_label"] == "Centroderecha"
+
+    items = client.get("/api/v1/sources").json()["items"]
+    source = next(item for item in items if item["id"] == "elpais")
+    assert source["ideology"] == "centroderecha"
+    assert source["ideology_label"] == "Centroderecha"
+
+    invalid = client.patch(
+        "/api/v1/sources/elpais", json={"ideology": "verde"}
+    )
+    assert invalid.status_code == 400
+    assert "error" in invalid.json()
+
+    cleared = client.patch(
+        "/api/v1/sources/elpais", json={"ideology": None}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["ideology"] is None
+    assert cleared.json()["ideology_label"] == "Sin asignar"
+
+
+def test_story_detail_incluye_coverage_ideologia_y_titular_modificado(tmp_path):
+    client, context = _make(tmp_path)
+    conn = storage.connect(context.db_path)
+    try:
+        storage.update_source(conn, "elpais", None, None, ideology="izquierda")
+        storage.update_source(conn, "elmundo", None, None, ideology="derecha")
+        now = datetime.now(UTC) + timedelta(hours=1)
+        storage.record_fetch(
+            conn,
+            "elpais",
+            models.FetchOutcome(
+                ok=True,
+                error=None,
+                items=(
+                    models.RawItem(
+                        source_id="elpais",
+                        url="https://elpais.example/0",
+                        title="Titular de elpais cambiado",
+                        summary="Resumen de prueba",
+                        section=None,
+                        image=None,
+                        published_at=now,
+                        position=0,
+                        heading_level=1,
+                    ),
+                ),
+            ),
+            now,
+        )
+    finally:
+        conn.close()
+
+    story = client.get(f"/api/v1/stories/{context.story_id}").json()
+
+    assert [line["ideology"] for line in story["coverage"]] == [
+        "izquierda",
+        "derecha",
+    ]
+    assert story["coverage"][0]["present"] == [
+        {"source_id": "elpais", "source_name": "Elpais"}
+    ]
+    by_source = {article["source_id"]: article for article in story["articles"]}
+    assert by_source["elpais"]["ideology"] == "izquierda"
+    assert by_source["elmundo"]["ideology"] == "derecha"
+    changed = by_source["elpais"]
+    assert changed["title_changed"] is True
+    assert [version["title"] for version in changed["title_versions"]] == [
+        "Titular de elpais",
+        "Titular de elpais cambiado",
+    ]
+
+
+def test_story_detail_incluye_la_hora_de_cada_medio(tmp_path):
+    client, context = _make(
+        tmp_path, source_ids=("elpais", "elmundo", "abc")
+    )
+    now = datetime.now(UTC).replace(microsecond=0)
+    conn = storage.connect(context.db_path)
+    try:
+        conn.execute(
+            "UPDATE articles SET first_seen = ? WHERE source_id = ?",
+            ((now + timedelta(minutes=30)).isoformat(), "elmundo"),
+        )
+        conn.execute(
+            "UPDATE articles SET first_seen = ? WHERE source_id = ?",
+            ((now + timedelta(minutes=60)).isoformat(), "abc"),
+        )
+        conn.execute(
+            "UPDATE articles SET first_seen = ? WHERE source_id = ?",
+            (now.isoformat(), "elpais"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    story = client.get(f"/api/v1/stories/{context.story_id}").json()
+
+    assert "exclusive" not in story
+    source_seen = {
+        article["source_id"]: article["source_first_seen"]
+        for article in story["articles"]
+    }
+    assert source_seen == {
+        "elpais": now.isoformat(),
+        "elmundo": (now + timedelta(minutes=30)).isoformat(),
+        "abc": (now + timedelta(minutes=60)).isoformat(),
+    }
+
+
+def test_ranking_publico_devuelve_items_y_valida_parametros(tmp_path):
+    _client, context = _make(tmp_path)
+    anonymous = TestClient(context.app)
+
+    response = anonymous.get(
+        "/api/v1/ranking", params={"period": "week", "offset": 0}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["period"] == "week"
+    assert body["start"] and body["end"] and body["label"]
+    assert body["cadence_min"] == 30
+    assert set(body["items"][0]) == {
+        "source_id",
+        "source_name",
+        "ideology",
+        "published",
+        "title_changes",
+    }
+    assert [item["published"] for item in body["items"]] == sorted(
+        (item["published"] for item in body["items"]), reverse=True
+    )
+
+    assert anonymous.get(
+        "/api/v1/ranking", params={"period": "year"}
+    ).status_code == 400
+    assert anonymous.get(
+        "/api/v1/ranking", params={"offset": 13}
+    ).status_code == 400
+    assert anonymous.get(
+        "/api/v1/ranking", params={"offset": -1}
+    ).status_code == 400

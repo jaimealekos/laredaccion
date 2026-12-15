@@ -154,7 +154,7 @@ def _seed_article(
 
 
 # A1: orden alfabético real (sin tildes ni mayúsculas). El espacio sigue
-# contando: «El País» va antes que «elDiario.es».
+# contando, como en el criterio 3: «El País» va antes que «elDiario.es».
 def test_list_sources_y_source_status_orden_alfabetico(tmp_path):
     conn = storage.connect(tmp_path / "lar.db")
     try:
@@ -266,9 +266,13 @@ def test_me_sources_requiere_sesion_valida_y_ordena(tmp_path):
         json={"excluded": ["publico", "abc", "publico"]},
     )
     assert saved.status_code == 200
-    assert saved.json() == {"excluded": ["abc", "publico"]}
+    assert saved.json() == {
+        "excluded": ["abc", "publico"],
+        "order": {"general": []},
+    }
     assert user.get("/api/v1/me/sources").json() == {
-        "excluded": ["abc", "publico"]
+        "excluded": ["abc", "publico"],
+        "order": {"general": []},
     }
     # Guardar la exclusión no rompe los ajustes de la cuenta.
     assert user.get("/api/v1/settings").status_code == 200
@@ -342,10 +346,13 @@ def test_stories_filtra_el_feed_de_la_cuenta(tmp_path):
         tmp_path, [_source("uno", "Uno"), _source("dos", "Dos")]
     )
     conn = storage.connect(context.db_path)
+    # La API filtra por la hora real (ventana del feed): se siembra con ella,
+    # no con NOW, para que la prueba no caduque con el calendario.
+    seen = datetime.now(UTC)
     try:
-        shared_a = _seed_article(conn, "uno", 1, "Historia compartida")
-        shared_b = _seed_article(conn, "dos", 2, "Otra versión")
-        only_dos = _seed_article(conn, "dos", 3, "Solo Dos")
+        shared_a = _seed_article(conn, "uno", 1, "Historia compartida", seen=seen)
+        shared_b = _seed_article(conn, "dos", 2, "Otra versión", seen=seen)
+        only_dos = _seed_article(conn, "dos", 3, "Solo Dos", seen=seen)
         shared_id = storage.create_story(conn, shared_a)
         storage.assign_story(conn, shared_b.id, shared_id)
         storage.create_story(conn, only_dos)
@@ -404,9 +411,10 @@ def test_opinion_filtra_los_medios_excluidos(tmp_path):
         tmp_path, [_source("uno", "Uno"), _source("dos", "Dos")]
     )
     conn = storage.connect(context.db_path)
+    seen = datetime.now(UTC)
     try:
-        _seed_article(conn, "uno", 1, "Opinión uno", kind="opinion")
-        _seed_article(conn, "dos", 2, "Opinión dos", kind="opinion")
+        _seed_article(conn, "uno", 1, "Opinión uno", kind="opinion", seen=seen)
+        _seed_article(conn, "dos", 2, "Opinión dos", kind="opinion", seen=seen)
     finally:
         conn.close()
 

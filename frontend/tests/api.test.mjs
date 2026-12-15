@@ -112,6 +112,19 @@ test("search codifica el texto y deleteView acepta 204 sin cuerpo", async () => 
   assert.deepEqual(calls[1], ["/api/v1/views/v7", "DELETE"]);
 });
 
+test("monitor pide el informe del monitor", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return jsonResponse(200, { overall: {}, lights: [] });
+  };
+
+  const api = createApi("/api/v1", fetchImpl);
+  await api.monitor();
+
+  assert.deepEqual(calls, ["/api/v1/monitor"]);
+});
+
 test("opinion pide la sección de opinión", async () => {
   const calls = [];
   const fetchImpl = async (url) => {
@@ -207,6 +220,47 @@ test("las operaciones de correo usan /mail y sus métodos", async () => {
   assert.equal(deleted, null);
 });
 
+test("las rutas del proxy usan /proxy y sus métodos", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push([url, options.method ?? "GET", options.body ?? null]);
+    if (options.method === "DELETE") return { status: 204, ok: true };
+    return jsonResponse(200, { url: null, enabled: false });
+  };
+
+  const api = createApi("/api/v1", fetchImpl);
+  await api.proxy();
+  await api.saveProxy({
+    url: "https://proxy.example:8080",
+    username: "ana",
+    password: "secreta",
+    enabled: true,
+  });
+  await api.testProxy();
+  await api.testProxy("https://ejemplo.com");
+  const removed = await api.deleteProxy();
+
+  assert.deepEqual(
+    calls.map(([url, method]) => `${method} ${url}`),
+    [
+      "GET /api/v1/proxy",
+      "PUT /api/v1/proxy",
+      "POST /api/v1/proxy/test",
+      "POST /api/v1/proxy/test",
+      "DELETE /api/v1/proxy",
+    ],
+  );
+  assert.deepEqual(JSON.parse(calls[1][2]), {
+    url: "https://proxy.example:8080",
+    username: "ana",
+    password: "secreta",
+    enabled: true,
+  });
+  assert.deepEqual(JSON.parse(calls[2][2]), {});
+  assert.deepEqual(JSON.parse(calls[3][2]), { url: "https://ejemplo.com" });
+  assert.equal(removed, null);
+});
+
 test("descubrir, añadir y quitar fuentes usan las rutas nuevas", async () => {
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
@@ -247,22 +301,31 @@ test("descubrir, añadir y quitar fuentes usan las rutas nuevas", async () => {
   assert.equal(removed, null);
 });
 
-test("las exclusiones del usuario usan GET y PUT /me/sources", async () => {
+test("las exclusiones y el orden del usuario usan GET y PUT /me/sources", async () => {
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
     calls.push([url, options.method ?? "GET", options.body ?? null]);
-    return jsonResponse(200, { excluded: ["marca"] });
+    return jsonResponse(200, {
+      excluded: ["marca"],
+      order: { general: ["as"], deportes: [] },
+    });
   };
 
   const api = createApi("/api/v1", fetchImpl);
   await api.mySources();
-  await api.saveMySources(["marca", "as"]);
+  await api.saveMySources(["marca", "as"], {
+    general: ["as"],
+    deportes: ["marca"],
+  });
 
   assert.deepEqual(
     calls.map(([url, method]) => `${method} ${url}`),
     ["GET /api/v1/me/sources", "PUT /api/v1/me/sources"],
   );
-  assert.deepEqual(JSON.parse(calls[1][2]), { excluded: ["marca", "as"] });
+  assert.deepEqual(JSON.parse(calls[1][2]), {
+    excluded: ["marca", "as"],
+    order: { general: ["as"], deportes: ["marca"] },
+  });
 });
 
 test("la configuración del motor de IA usa sus rutas y métodos", async () => {
@@ -322,4 +385,35 @@ test("archive, archiveSnapshot y sourceFront con at componen sus URLs", async ()
     "/api/v1/archive/7",
     "/api/v1/sources/elpais/front?at=2026-12-01T08%3A00%3A00%2B01%3A00",
   ]);
+});
+
+test("las solicitudes y accesos de la API usan sus rutas y métodos", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push([url, options.method ?? "GET", options.body ?? null]);
+    return jsonResponse(200, { items: [], key: "clave", emailed: false });
+  };
+
+  const api = createApi("/api/v1", fetchImpl);
+  await api.requestApiAccess("Ana", "ana@example.com", "Quiero el RSS");
+  await api.apiClients();
+  await api.approveApiClient(4);
+  await api.rejectApiClient(5);
+  await api.revokeApiClient(4);
+
+  assert.deepEqual(
+    calls.map(([url, method]) => `${method} ${url}`),
+    [
+      "POST /api/v1/api-requests",
+      "GET /api/v1/api-clients",
+      "POST /api/v1/api-clients/4/approve",
+      "POST /api/v1/api-clients/5/reject",
+      "POST /api/v1/api-clients/4/revoke",
+    ],
+  );
+  assert.deepEqual(JSON.parse(calls[0][2]), {
+    name: "Ana",
+    email: "ana@example.com",
+    purpose: "Quiero el RSS",
+  });
 });

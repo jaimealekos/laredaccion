@@ -10,6 +10,7 @@ import numpy as np
 
 from . import models, ranker, storage
 from .config import Settings
+from .models import is_opinion
 
 _SECONDS_PER_HOUR = 3600.0
 _HALF_LIFE_BASE = 0.5
@@ -24,20 +25,6 @@ _ACTUALITY_FLOOR = 0.45
 _ACTUALITY_CEILING = 0.75
 # Historias de la Portada que definen «lo que hoy es noticia».
 _STORY_SAMPLE = 30
-
-
-def is_opinion(article: models.Article) -> bool:
-    """¿Es un artículo de opinión?
-
-    Lo es si la IA lo etiquetó como tal, si su URL contiene `/opinion/` o si su
-    sección empieza por «opini» (sin mayúsculas ni tildes).
-    """
-    if article.kind == "opinion":
-        return True
-    if "/opinion/" in article.url:
-        return True
-    section = _plain(article.section)
-    return section.startswith("opini")
 
 
 def build_opinion(
@@ -103,7 +90,8 @@ def _actuality_context(
 ) -> list[tuple[np.ndarray, float]]:
     """Centroides de las historias de Portada y su nota relativa a la primera."""
     ranked = ranker.build_feed(
-        conn, settings, "general", now, _STORY_SAMPLE, 0, None
+        conn, settings, "general", now, _STORY_SAMPLE, 0, None,
+        with_embeddings=True,
     )
     if not ranked:
         return []

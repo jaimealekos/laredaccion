@@ -74,6 +74,29 @@ export function createApi(baseUrl = "/api/v1", fetchImpl = fetch) {
     inviteUser: (id) =>
       request(`/users/${encodeURIComponent(id)}/invite`, json({})),
 
+    requestApiAccess: (name, email, purpose) =>
+      request("/api-requests", json({ name, email, purpose })),
+
+    apiClients: () => request("/api-clients"),
+
+    approveApiClient: (id) =>
+      request(`/api-clients/${encodeURIComponent(id)}/approve`, json({})),
+
+    rejectApiClient: (id) =>
+      request(`/api-clients/${encodeURIComponent(id)}/reject`, json({})),
+
+    revokeApiClient: (id) =>
+      request(`/api-clients/${encodeURIComponent(id)}/revoke`, json({})),
+
+    xBot: () => request("/x"),
+
+    saveXBot: (body) => request("/x", methodJson("PUT", body)),
+
+    deleteXBot: () => request("/x", { method: "DELETE" }),
+
+    discardXQueue: (id) =>
+      request(`/x/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
     mail: () => request("/mail"),
 
     saveMail: (address, app_password) =>
@@ -82,6 +105,15 @@ export function createApi(baseUrl = "/api/v1", fetchImpl = fetch) {
     deleteMail: () => request("/mail", { method: "DELETE" }),
 
     testMail: () => request("/mail/test", json({})),
+
+    proxy: () => request("/proxy"),
+
+    saveProxy: (body) => request("/proxy", methodJson("PUT", body)),
+
+    deleteProxy: () => request("/proxy", { method: "DELETE" }),
+
+    testProxy: (url) =>
+      request("/proxy/test", json(url ? { url } : {})),
 
     digests: () => request("/digests"),
 
@@ -110,9 +142,25 @@ export function createApi(baseUrl = "/api/v1", fetchImpl = fetch) {
 
     archiveSnapshot: (id) => request(`/archive/${encodeURIComponent(id)}`),
 
+    weekly: () => request("/weekly"),
+
+    weeklyLatest: () => request("/weekly/latest"),
+
+    weeklyForDay: (day) => request(`/weekly/${encodeURIComponent(day)}`),
+
+    ranking: (period = "week", offset = 0) => {
+      const params = new URLSearchParams({
+        period: period === "month" ? "month" : "week",
+        offset: String(offset),
+      });
+      return request(`/ranking?${params.toString()}`);
+    },
+
     interest: () => request("/interest"),
 
     status: () => request("/status"),
+
+    monitor: () => request("/monitor"),
 
     sources: () => request("/sources"),
 
@@ -137,8 +185,8 @@ export function createApi(baseUrl = "/api/v1", fetchImpl = fetch) {
 
     mySources: () => request("/me/sources"),
 
-    saveMySources: (excluded) =>
-      request("/me/sources", methodJson("PUT", { excluded })),
+    saveMySources: (excluded, order) =>
+      request("/me/sources", methodJson("PUT", { excluded, order })),
 
     usage: () => request("/ai/usage"),
 

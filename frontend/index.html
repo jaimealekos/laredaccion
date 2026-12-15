@@ -48,6 +48,10 @@
   </div>
   <div class="papers-backdrop" id="papers-backdrop" hidden></div>
 
+  <footer class="site-footer">
+    <div class="wrap"><a href="#/api">API y RSS</a></div>
+  </footer>
+
   <div id="aviso" role="status" aria-live="polite"></div>
 
   <dialog id="view-dialog">
@@ -80,6 +84,23 @@
         <button type="submit" class="btn btn-danger" id="confirm-submit">Borrar</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="compare-dialog" aria-labelledby="compare-title">
+    <h2 id="compare-title"></h2>
+    <ul class="compare-list" id="compare-list"></ul>
+    <div class="compare-foot">
+      <a class="compare-more" id="compare-link" href="#">Ver la historia completa</a>
+      <button type="button" class="btn btn-secondary" data-close="compare-dialog">Cerrar</button>
+    </div>
+  </dialog>
+
+  <dialog id="title-dialog" aria-labelledby="title-dialog-heading">
+    <h2 id="title-dialog-heading">Titular modificado</h2>
+    <div class="title-versions" id="title-versions"></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-secondary" data-close="title-dialog">Cerrar</button>
+    </div>
   </dialog>
 </body>
 </html>

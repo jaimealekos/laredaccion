@@ -173,6 +173,7 @@ def test_discover_devuelve_la_definicion_sin_guardar(tmp_path):
         "rss_items",
         "sample",
         "notes",
+        "needs_proxy",
     }
     assert body["id"] == "elmundo"
     assert body["rss_urls"] == [

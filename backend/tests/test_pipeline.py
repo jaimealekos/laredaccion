@@ -9,8 +9,9 @@ from pathlib import Path
 
 import httpx
 import numpy as np
+import pytest
 
-from laredaccion import fetcher, models, storage, userdata
+from laredaccion import fetcher, models, proxy, storage, userdata
 from laredaccion.config import (
     AISettings,
     Config,
@@ -793,3 +794,382 @@ def test_fallo_de_la_foto_va_al_informe_y_no_corta_el_ciclo(
 
         assert "foto: foto rota" in report.errors
         assert report.fetched == ("abc",)
+
+
+# --- Proxy: memoria del automático y salud ----------------------------------
+
+_MEDIO_RSS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Medio</title>
+<item>
+  <title>Titular de prueba suficientemente largo</title>
+  <link>https://medio.example/nota</link>
+</item>
+</channel></rss>
+"""
+
+
+def _single_source():
+    return models.SourceDef(
+        id="medio",
+        name="Medio",
+        category="general",
+        home_url="https://medio.example/",
+        rss_urls=("https://medio.example/rss",),
+        scrape_home=False,
+        selector=None,
+    )
+
+
+def _raw_item(url="https://medio.example/nota"):
+    return models.RawItem(
+        source_id="medio",
+        url=url,
+        title="Titular de prueba suficientemente largo",
+        summary=None,
+        section=None,
+        image=None,
+        published_at=None,
+        position=None,
+        heading_level=None,
+    )
+
+
+def test_memoria_del_automatico_dos_fallos_directos_y_vuelta_a_directo(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "laredaccion.netguard.default_resolver",
+        lambda host: ["93.184.216.34"],
+    )
+    clock = Clock(_FIXED)
+    direct_ok = {"value": False}
+
+    def direct(request):
+        if direct_ok["value"]:
+            return httpx.Response(200, content=_MEDIO_RSS)
+        return httpx.Response(403)
+
+    def proxied(request):
+        return httpx.Response(200, content=_MEDIO_RSS)
+
+    client = httpx.Client(transport=httpx.MockTransport(direct))
+    pipeline = Pipeline(
+        _config([_single_source()]),
+        tmp_path / "memoria.sqlite",
+        None,
+        client,
+        clock=clock,
+        proxy_transport=httpx.MockTransport(proxied),
+    )
+    try:
+        proxy.save_config(
+            pipeline._conn,
+            url="https://proxy.example:8080",
+            username=None,
+            password=None,
+            enabled=True,
+            now=clock(),
+        )
+
+        pipeline.run_cycle(force=True)
+        state = proxy.source_state(pipeline._conn, "medio")
+        assert state.direct_fail_streak == 1
+        assert state.proxy_until is None
+
+        pipeline.run_cycle(force=True)
+        state = proxy.source_state(pipeline._conn, "medio")
+        assert state.direct_fail_streak == 2
+        assert state.proxy_until == clock.value + timedelta(hours=6)
+
+        clock.advance(hours=7)
+        direct_ok["value"] = True
+        pipeline.run_cycle(force=True)
+        state = proxy.source_state(pipeline._conn, "medio")
+        assert state.direct_fail_streak == 0
+        assert state.proxy_until is None
+    finally:
+        pipeline.stop()
+        client.close()
+
+
+def test_sin_proxy_activo_no_se_suma_la_racha(tmp_path):
+    pipeline = Pipeline(
+        _config([_single_source()]), tmp_path / "sin-proxy.sqlite", None
+    )
+    try:
+        settings = pipeline.settings()
+        source = storage.list_sources(pipeline._conn)[0]
+        outcome = models.FetchOutcome(
+            ok=False,
+            error="HTTP 403",
+            items=(),
+            direct_blocked=True,
+        )
+        pipeline._remember_proxy(source, outcome, settings, None, _FIXED)
+        pipeline._remember_proxy(source, outcome, settings, None, _FIXED)
+
+        state = proxy.source_state(pipeline._conn, "medio")
+        assert state.direct_fail_streak == 0
+        assert state.proxy_until is None
+
+        # Configurado pero desactivado tampoco es un proxy activo.
+        disabled = proxy.ProxyConfig(
+            "https://proxy.example:8080", None, None, False
+        )
+        pipeline._remember_proxy(source, outcome, settings, disabled, _FIXED)
+        state = proxy.source_state(pipeline._conn, "medio")
+        assert state.direct_fail_streak == 0
+        assert state.proxy_until is None
+    finally:
+        pipeline.stop()
+
+
+@pytest.mark.parametrize(
+    "error", ["HTTP 403", "HTTP 404", "HTTP 451", "HTTP 500", "HTTP 503"]
+)
+def test_un_codigo_del_medio_por_el_proxy_no_es_un_fallo_del_proxy(
+    tmp_path, error
+):
+    pipeline = Pipeline(
+        _config([_single_source()]), tmp_path / "no-fallo.sqlite", None
+    )
+    try:
+        settings = pipeline.settings()
+        source = storage.list_sources(pipeline._conn)[0]
+        config = proxy.ProxyConfig(
+            "https://proxy.example:8080", None, None, True
+        )
+        outcome = models.FetchOutcome(
+            ok=False, error=error, items=(), via_proxy=True
+        )
+        pipeline._remember_proxy(source, outcome, settings, config, _FIXED)
+
+        health = proxy.health(pipeline._conn, _FIXED)
+        assert health.last_error_at is None
+    finally:
+        pipeline.stop()
+
+
+def test_un_fallo_de_red_por_el_proxy_queda_en_su_salud(tmp_path):
+    pipeline = Pipeline(
+        _config([_single_source()]), tmp_path / "red.sqlite", None
+    )
+    try:
+        settings = pipeline.settings()
+        source = storage.list_sources(pipeline._conn)[0]
+        config = proxy.ProxyConfig(
+            "https://proxy.example:8080", None, None, True
+        )
+        outcome = models.FetchOutcome(
+            ok=False,
+            error="ConnectError: sin conexión",
+            items=(),
+            via_proxy=True,
+        )
+        pipeline._remember_proxy(source, outcome, settings, config, _FIXED)
+
+        health = proxy.health(pipeline._conn, _FIXED)
+        assert health.last_error_at is not None
+        assert "ConnectError" in health.last_error
+    finally:
+        pipeline.stop()
+
+
+def test_los_errores_del_proxy_al_leer_paginas_van_al_ciclo(
+    tmp_path, monkeypatch
+):
+    clock = Clock(_FIXED)
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, content=b"<html></html>")
+        )
+    )
+    pipeline = Pipeline(
+        _config([_single_source()]),
+        tmp_path / "paginas.sqlite",
+        None,
+        client,
+        clock=clock,
+    )
+    try:
+        proxy.save_config(
+            pipeline._conn,
+            url="https://proxy.example:8080",
+            username=None,
+            password=None,
+            enabled=True,
+            now=clock(),
+        )
+        storage.record_fetch(
+            pipeline._conn,
+            "medio",
+            models.FetchOutcome(
+                ok=True, error=None, items=(_raw_item(),)
+            ),
+            clock(),
+        )
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("transporte roto")
+
+        monkeypatch.setattr("laredaccion.proxy.build_client", boom)
+        errors: list[str] = []
+        pipeline._fetch_page_meta(pipeline.settings(), clock(), errors)
+
+        assert any(
+            "proxy:" in message and "transporte roto" in message
+            for message in errors
+        )
+    finally:
+        pipeline.stop()
+        client.close()
+
+
+def test_los_errores_al_leer_la_configuracion_del_proxy_van_al_ciclo(
+    tmp_path, monkeypatch
+):
+    clock = Clock(_FIXED)
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, content=b"<html></html>")
+        )
+    )
+    pipeline = Pipeline(
+        _config([_single_source()]),
+        tmp_path / "config-proxy.sqlite",
+        None,
+        client,
+        clock=clock,
+    )
+    try:
+        storage.record_fetch(
+            pipeline._conn,
+            "medio",
+            models.FetchOutcome(
+                ok=True, error=None, items=(_raw_item(),)
+            ),
+            clock(),
+        )
+
+        def boom(_conn):
+            raise RuntimeError("config rota")
+
+        monkeypatch.setattr("laredaccion.proxy.get_config", boom)
+        errors: list[str] = []
+        pipeline._fetch_page_meta(pipeline.settings(), clock(), errors)
+
+        assert any(
+            "proxy:" in message and "config rota" in message
+            for message in errors
+        )
+    finally:
+        pipeline.stop()
+        client.close()
+
+
+def test_un_403_del_medio_al_leer_una_pagina_no_es_un_fallo_del_proxy(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "laredaccion.netguard.default_resolver",
+        lambda host: ["93.184.216.34"],
+    )
+    clock = Clock(_FIXED)
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200))
+    )
+    proxy_client = httpx.MockTransport(
+        lambda request: httpx.Response(403)
+    )
+    pipeline = Pipeline(
+        _config([_single_source()]),
+        tmp_path / "pagina-403.sqlite",
+        None,
+        client,
+        clock=clock,
+        proxy_transport=proxy_client,
+    )
+    try:
+        proxy.save_config(
+            pipeline._conn,
+            url="https://proxy.example:8080",
+            username=None,
+            password=None,
+            enabled=True,
+            now=clock(),
+        )
+        storage.update_source(
+            pipeline._conn, "medio", True, None, proxy_mode="always"
+        )
+        storage.record_fetch(
+            pipeline._conn,
+            "medio",
+            models.FetchOutcome(ok=True, error=None, items=(_raw_item(),)),
+            clock(),
+        )
+
+        errors: list[str] = []
+        pipeline._fetch_page_meta(pipeline.settings(), clock(), errors)
+
+        health = proxy.health(pipeline._conn, clock())
+        assert health.last_error_at is None
+        assert health.last_error is None
+    finally:
+        pipeline.stop()
+        client.close()
+
+
+def test_un_fallo_por_el_proxy_al_leer_una_pagina_queda_en_su_salud(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "laredaccion.netguard.default_resolver",
+        lambda host: ["93.184.216.34"],
+    )
+    clock = Clock(_FIXED)
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(403))
+    )
+
+    def proxy_handler(request):
+        raise httpx.ConnectError("proxy sin conexión")
+
+    pipeline = Pipeline(
+        _config([_single_source()]),
+        tmp_path / "pagina-proxy.sqlite",
+        None,
+        client,
+        clock=clock,
+        proxy_transport=httpx.MockTransport(proxy_handler),
+    )
+    try:
+        proxy.save_config(
+            pipeline._conn,
+            url="https://proxy.example:8080",
+            username=None,
+            password=None,
+            enabled=True,
+            now=clock(),
+        )
+        storage.update_source(
+            pipeline._conn, "medio", True, None, proxy_mode="always"
+        )
+        storage.record_fetch(
+            pipeline._conn,
+            "medio",
+            models.FetchOutcome(
+                ok=True, error=None, items=(_raw_item(),)
+            ),
+            clock(),
+        )
+
+        errors: list[str] = []
+        pipeline._fetch_page_meta(pipeline.settings(), clock(), errors)
+
+        health = proxy.health(pipeline._conn, clock())
+        assert health.last_error_at is not None
+        assert "ConnectError" in health.last_error
+        assert errors == []
+    finally:
+        pipeline.stop()
+        client.close()

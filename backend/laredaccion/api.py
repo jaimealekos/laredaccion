@@ -7,7 +7,9 @@ módulos de datos. Los errores se devuelven siempre como `{"error": ...}`.
 import json
 import logging
 import re
+import threading
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
@@ -28,13 +30,19 @@ from . import (
     discovery,
     mailer,
     models,
+    monitor,
     netguard,
     opinion,
+    proxy,
+    public_api,
     ranker,
+    ranking,
     serialize,
     storage,
     userdata,
     views,
+    weekly,
+    xbot,
 )
 from .ai_client import AIClient, AIConfigStore, AIError
 from .ai_providers import (
@@ -51,9 +59,11 @@ from .config import (
     _SOURCE_ID_RE,
     apply_overrides,
     override_role,
+    range_limits,
     settings_to_dict,
 )
 from .pipeline import CycleReport
+from .readcache import ReadCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +86,10 @@ class _RevalidatedStaticFiles(StaticFiles):
         response.headers["Cache-Control"] = "no-cache"
         return response
 _MAX_EVENTS = 500
+# Historias por página que pide el frontend; se usa para precalentar la caché.
+_FEED_LIMIT = 40
+# Plazo para que el hilo de precalentado termine al cerrar la aplicación.
+_PREHEAT_JOIN_TIMEOUT_S = 5.0
 _MAX_VIEWS_PER_USER = 20
 _MAX_VIEW_NAME = 80
 _MAX_VIEW_DESCRIPTION = 500
@@ -132,6 +146,8 @@ class _SourcePatch(BaseModel):
     cadence_min: int | None = None
     name: str | None = None
     category: str | None = None
+    proxy_mode: str | None = None
+    ideology: str | None = None
 
 
 class _SourceCreate(BaseModel):
@@ -142,6 +158,18 @@ class _SourceCreate(BaseModel):
     rss_urls: list[str] = []
     scrape_home: bool = False
     selector: str | None = None
+    proxy_mode: str = "auto"
+
+
+class _ProxyUpdate(BaseModel):
+    url: str
+    username: str | None = None
+    password: str | None = None
+    enabled: bool = False
+
+
+class _ProxyTest(BaseModel):
+    url: str | None = None
 
 
 class _DiscoverRequest(BaseModel):
@@ -182,6 +210,20 @@ class _MailUpdate(BaseModel):
     app_password: str = ""
 
 
+class _ApiRequest(BaseModel):
+    name: str
+    email: str
+    purpose: str
+
+
+class _XUpdate(BaseModel):
+    api_key: str | None = None
+    api_secret: str | None = None
+    access_token: str | None = None
+    access_secret: str | None = None
+    daily_limit: int | None = None
+
+
 class _AIKeyUpdate(BaseModel):
     api_key: str
 
@@ -195,6 +237,92 @@ class _AIConfigUpdate(BaseModel):
 
 class _ExcludedSources(BaseModel):
     excluded: list[str]
+    order: dict[str, list[str]] | None = None
+
+
+# Solo se guardan en la caché las páginas que pide el frontend (tamaño 40 y
+# las primeras páginas): así un visitante no puede llenarla con
+# combinaciones raras de limit/offset y echar la portada precalentada.
+_PUBLIC_PAGE = 40
+_PUBLIC_MAX_PAGES = 10
+
+
+def _cacheable_page(limit: int, offset: int) -> bool:
+    return (
+        limit == _PUBLIC_PAGE
+        and offset % limit == 0
+        and offset < limit * _PUBLIC_MAX_PAGES
+    )
+
+
+def _json_bytes(payload) -> bytes:
+    """Serializa igual que la respuesta JSON que servía FastAPI."""
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _json_response(payload) -> Response:
+    return Response(content=_json_bytes(payload), media_type="application/json")
+
+
+def _preheat_store(cache, key, scope, snapshot, build) -> None:
+    """Calcula y guarda una entrada; un fallo solo se registra."""
+    try:
+        value = build()
+    except Exception:
+        _LOGGER.exception(
+            "No se pudo precalentar la caché de lectura: %r", key
+        )
+        return
+    cache.put(key, _json_bytes(value), scope=scope, snapshot=snapshot)
+
+
+def _preheat_scope(
+    cache,
+    snapshot,
+    conn,
+    now,
+    scope,
+    user,
+    settings,
+    views,
+    build_stories,
+    build_opinion,
+) -> None:
+    """Precalcula las páginas de un ámbito (anónimo o una cuenta)."""
+    for view in views:
+        _preheat_store(
+            cache,
+            ("stories", view, _FEED_LIMIT, 0),
+            scope,
+            snapshot,
+            lambda view=view: build_stories(
+                conn, user, settings, view, _FEED_LIMIT, 0, now
+            ),
+        )
+    _preheat_store(
+        cache,
+        ("opinion", _FEED_LIMIT),
+        scope,
+        snapshot,
+        lambda: build_opinion(conn, user, settings, _FEED_LIMIT, now),
+    )
+
+
+@asynccontextmanager
+async def _lifespan(app):
+    """Lanza el precalentado al arrancar y cierra la caché al parar."""
+    for callback in app.state.startup_callbacks:
+        callback()
+    try:
+        yield
+    finally:
+        for callback in app.state.shutdown_callbacks:
+            callback()
 
 
 def create_app(
@@ -205,26 +333,39 @@ def create_app(
     http: httpx.Client | None = None,
     ai_store: AIConfigStore | None = None,
     discover_http: netguard.SafeClient | None = None,
+    read_cache: ReadCache | None = None,
+    proxy_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Construye la aplicación con una conexión SQLite por petición."""
+    cache = read_cache or ReadCache(
+        max_bytes=config.settings.read_cache_max_mb * 1024 * 1024
+    )
     app = FastAPI(
         title="La Redacción",
         version="1",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
+    app.state.startup_callbacks = []
+    app.state.shutdown_callbacks = []
+    started_at = _now()
     ai_config_store = ai_store or AIConfigStore(
         db_path, config.ai, config.provider_env_keys
     )
     account_cache: dict[str, tuple[datetime, models.ProviderMeters]] = {}
     login_failures: dict[str, list[datetime]] = {}
     ip_failures: dict[str, list[datetime]] = {}
+    api_request_ips: dict[str, list[datetime]] = {}
+    api_client_hits: dict[int, list[datetime]] = {}
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         problem = _csrf_problem(request)
         response = problem if problem is not None else await call_next(request)
+        if _is_public_path(request.url.path):
+            response.headers["Cache-Control"] = "no-store"
         for name, value in _SECURITY_HEADERS.items():
             if name not in response.headers:
                 response.headers[name] = value
@@ -269,6 +410,116 @@ def create_app(
         )
         return apply_overrides(pipeline.settings(), overrides)
 
+    def cached_generic_images(settings: Settings) -> set[str]:
+        def compute() -> set[str]:
+            conn = storage.connect(db_path)
+            try:
+                return serialize.generic_images(conn, settings)
+            finally:
+                conn.close()
+
+        return cache.get_or_create(
+            ("generic_images",),
+            float(settings.read_cache_ttl_s),
+            compute,
+        )
+
+    def _user_for_scope(conn, scope):
+        if scope is None:
+            return None
+        return accounts.get_account(conn, scope, _now())
+
+    def _stories_payload(
+        conn, user, settings: Settings, view: str, limit: int, offset: int,
+        now: datetime,
+    ) -> dict:
+        generic = cached_generic_images(settings)
+        ranked = ranker.build_feed(
+            conn,
+            settings,
+            view,
+            now,
+            limit,
+            offset,
+            user.id if user is not None else None,
+            excluded=_excluded_ids(conn, user),
+            source_orders=_source_orders(conn, user),
+        )
+        titles = storage.title_versions(
+            conn,
+            [
+                article.id
+                for item in ranked
+                for article in item.bundle.articles
+            ],
+        )
+        ideologies = _source_ideologies(conn)
+        return {
+            "items": [
+                serialize.story(item, generic, settings, titles, ideologies)
+                for item in ranked
+            ],
+            "view": _view_for_key(conn, view, user),
+        }
+
+    def _opinion_payload(
+        conn, user, settings: Settings, limit: int, now: datetime
+    ) -> dict:
+        names = {
+            source.id: source.name
+            for source in storage.list_sources(conn, include_removed=True)
+        }
+        ideologies = _source_ideologies(conn)
+        generic = cached_generic_images(settings)
+        items = opinion.build_opinion(
+            conn, settings, now, limit, _excluded_ids(conn, user)
+        )
+        titles = storage.title_versions(
+            conn, [item.article.id for item in items]
+        )
+        return {
+            "items": [
+                {
+                    **serialize.article(
+                        item.article,
+                        names.get(item.article.source_id),
+                        item.position,
+                        generic,
+                        versions=titles.get(item.article.id),
+                        ideology=ideologies.get(item.article.source_id),
+                    ),
+                    "score": item.score,
+                }
+                for item in items
+            ]
+        }
+
+    def _compute_stories(
+        scope, view: str, limit: int, offset: int
+    ) -> bytes:
+        conn = storage.connect(db_path)
+        try:
+            user = _user_for_scope(conn, scope)
+            settings = effective_settings(conn, user)
+            payload = _stories_payload(
+                conn, user, settings, view, limit, offset, _now()
+            )
+            return _json_bytes(payload)
+        finally:
+            conn.close()
+
+    def _compute_opinion(scope, limit: int) -> bytes:
+        conn = storage.connect(db_path)
+        try:
+            user = _user_for_scope(conn, scope)
+            settings = pipeline.settings()
+            payload = _opinion_payload(
+                conn, user, settings, limit, _now()
+            )
+            return _json_bytes(payload)
+        finally:
+            conn.close()
+
     def ensure_provider(provider: str) -> str:
         if provider not in PROVIDERS:
             raise HTTPException(
@@ -294,6 +545,68 @@ def create_app(
             total_timeout_s=fetch.total_timeout_s,
         )
         return client, True
+
+    def proxy_config(conn):
+        """Proxy guardado, o None; un secreto ilegible se propaga con su motivo."""
+        return proxy.get_config(conn)
+
+    def proxy_client(config_now):
+        if config_now is None:
+            return None
+        settings = pipeline.settings()
+        return proxy.build_client(
+            config_now,
+            settings.proxy,
+            config.settings.fetch.max_bytes,
+            proxy_transport,
+        )
+
+    def proxy_payload(conn, now: datetime) -> dict:
+        secret_error = None
+        stored = None
+        try:
+            saved = proxy_config(conn)
+        except storage.SecretBoxError as exc:
+            # La contraseña no se puede descifrar, pero el proxy existe: se
+            # devuelve lo guardado (sin la contraseña) y el motivo del fallo.
+            saved = None
+            secret_error = str(exc)
+            stored = conn.execute(
+                "SELECT url, username, password, enabled "
+                "FROM proxy_config WHERE id = 1"
+            ).fetchone()
+        health = proxy.health(conn, now)
+        password = saved.password if saved is not None else None
+        if saved is not None:
+            url, username = saved.url, saved.username
+            enabled = saved.enabled
+            has_password = bool(password)
+            hint = password[-2:] if password else None
+        elif stored is not None:
+            url, username = stored["url"], stored["username"]
+            enabled = bool(stored["enabled"])
+            has_password = bool(stored["password"])
+            hint = None
+        else:
+            url = username = hint = None
+            enabled = has_password = False
+        payload = {
+            "url": url,
+            "username": username,
+            "has_password": has_password,
+            "password_hint": hint,
+            "enabled": enabled,
+            "health": {
+                "last_ok_at": _iso(health.last_ok_at),
+                "last_error_at": _iso(health.last_error_at),
+                "last_error": health.last_error,
+                "last_latency_ms": health.last_latency_ms,
+                "uses_24h": health.uses_24h,
+            },
+        }
+        if secret_error is not None:
+            payload["error"] = secret_error
+        return payload
 
     def provider_models(provider: str, api_key: str) -> list:
         client, close = provider_client()
@@ -425,6 +738,119 @@ def create_app(
                 status_code=429,
                 detail="Demasiados intentos; espera 15 minutos",
             )
+
+    def _check_api_request_ip(request: Request) -> None:
+        """Tres solicitudes nuevas por IP y hora."""
+        address = request.client.host if request.client else ""
+        now = _now()
+        _forget_stale(api_request_ips, now)
+        recent = [
+            moment
+            for moment in api_request_ips.get(address, [])
+            if now - moment < public_api.RATE_WINDOW
+        ]
+        limit = public_api.REQUEST_RATE_LIMIT_PER_HOUR
+        if len(recent) >= limit:
+            api_request_ips[address] = recent
+            raise HTTPException(
+                status_code=429,
+                detail=f"Has pasado el límite de {limit} solicitudes por hora",
+            )
+        recent.append(now)
+        api_request_ips[address] = recent
+
+    def _authenticate_api_key(request: Request, conn, key: str | None = None):
+        """Cliente aprobado a partir de la cabecera o del parámetro `key`."""
+        supplied = key or request.headers.get("X-API-Key")
+        if not supplied:
+            raise HTTPException(
+                status_code=401, detail="Falta la clave de la API"
+            )
+        client = public_api.authenticate(conn, supplied, _now())
+        if client is None:
+            raise HTTPException(
+                status_code=401, detail="La clave de la API no es válida"
+            )
+        return client
+
+    def _forget_stale(hits: dict, now: datetime) -> None:
+        """Olvida las entradas sin uso en la última hora: el diccionario no crece sin fin."""
+        for key in [
+            key
+            for key, moments in hits.items()
+            if not moments or now - moments[-1] >= public_api.RATE_WINDOW
+        ]:
+            del hits[key]
+
+    def _check_api_client_rate(client) -> None:
+        """Límite por clave y hora, configurable desde Administración."""
+        now = _now()
+        _forget_stale(api_client_hits, now)
+        settings = pipeline.settings()
+        limit = settings.public_api_rate_per_hour
+        recent = [
+            moment
+            for moment in api_client_hits.get(client.id, [])
+            if now - moment < public_api.RATE_WINDOW
+        ]
+        if len(recent) >= limit:
+            api_client_hits[client.id] = recent
+            raise HTTPException(
+                status_code=429,
+                detail=f"Has pasado el límite de {limit} peticiones por hora",
+            )
+        recent.append(now)
+        api_client_hits[client.id] = recent
+
+    def _notify_api_request(conn, client) -> None:
+        """Avisa a los administradores; un fallo de correo no tumba la solicitud."""
+        recipients = [
+            account.email
+            for account in accounts.list_accounts(conn, _now())
+            if account.is_admin and account.email
+        ]
+        smtp, _ = mailer.effective_smtp(conn, config.smtp)
+        if smtp is None:
+            return
+        reason = mailer.send_alert(
+            smtp,
+            recipients,
+            "Nueva solicitud de acceso a la API",
+            "Han pedido acceso a la API pública de La Redacción.\n\n"
+            f"Nombre: {client.name}\n"
+            f"Correo: {client.email}\n"
+            f"Para qué: {client.purpose}\n",
+        )
+        if reason is not None:
+            _LOGGER.warning(
+                "No se pudo avisar de la solicitud de API %s: %s",
+                client.id,
+                reason,
+            )
+
+    def _send_api_key(conn, client, key: str) -> bool:
+        """Manda la clave al solicitante; devuelve si salió el correo."""
+        smtp, _ = mailer.effective_smtp(conn, config.smtp)
+        if smtp is None:
+            return False
+        reason = mailer.send_alert(
+            smtp,
+            [client.email],
+            "Tu clave de acceso a la API de La Redacción",
+            "Tu solicitud de acceso a la API pública de La Redacción ha sido "
+            "aprobada.\n\n"
+            f"Clave: {key}\n\n"
+            "Mándala en la cabecera X-API-Key o como parámetro ?key=.\n"
+            "Guárdala: no se puede volver a consultar.\n",
+        )
+        if reason is not None:
+            _LOGGER.warning(
+                "No se pudo enviar la clave de la API %s: %s",
+                client.id,
+                reason,
+            )
+            return False
+        return True
 
     def _start_session(
         conn, request: Request, response: Response, user_id: int
@@ -598,29 +1024,27 @@ def create_app(
         offset: int = Query(0, ge=0),
         user=Depends(current_user),
         conn=Depends(connection),
-    ) -> dict:
+    ) -> Response:
         if _needs_session(view) and user is None:
             raise HTTPException(
                 status_code=401,
                 detail="Tienes que entrar con tu cuenta",
             )
         settings = effective_settings(conn, user)
-        now = _now()
-        generic = serialize.generic_images(conn, settings)
-        ranked = ranker.build_feed(
-            conn,
-            settings,
-            view,
-            now,
-            limit,
-            offset,
-            user.id if user is not None else None,
-            excluded=_excluded_ids(conn, user),
+        scope = user.id if user is not None else None
+        if _cacheable_page(limit, offset):
+            body = cache.get_or_create(
+                ("stories", view, limit, offset),
+                float(settings.read_cache_ttl_s),
+                lambda: _compute_stories(scope, view, limit, offset),
+                scope=scope,
+            )
+            return Response(content=body, media_type="application/json")
+        return _json_response(
+            _stories_payload(
+                conn, user, settings, view, limit, offset, _now()
+            )
         )
-        return {
-            "items": [serialize.story(item, generic) for item in ranked],
-            "view": _view_for_key(conn, view, user),
-        }
 
     @app.get("/api/v1/stories/{story_id}")
     def story_detail(
@@ -635,38 +1059,47 @@ def create_app(
             story_id,
             _now(),
             user.id if user is not None else None,
+            _source_orders(conn, user),
         )
-        return serialize.story(ranked, serialize.generic_images(conn, settings))
+        bundle = ranked.bundle
+        titles = storage.title_versions(
+            conn, [article.id for article in bundle.articles]
+        )
+        ideologies = _source_ideologies(conn)
+        payload = serialize.story(
+            ranked,
+            cached_generic_images(settings),
+            settings,
+            titles,
+            ideologies,
+        )
+        category = "deportes" if ranker._is_sports(bundle) else "general"
+        payload["coverage"] = serialize.coverage(
+            bundle,
+            storage.list_sources(conn, include_removed=True),
+            category,
+        )
+        return payload
 
     @app.get("/api/v1/opinion")
     def list_opinion(
         limit: int = Query(40, ge=1, le=100),
         user=Depends(current_user),
         conn=Depends(connection),
-    ) -> dict:
+    ) -> Response:
         settings = pipeline.settings()
-        names = {
-            source.id: source.name
-            for source in storage.list_sources(conn, include_removed=True)
-        }
-        generic = serialize.generic_images(conn, settings)
-        items = opinion.build_opinion(
-            conn, settings, _now(), limit, _excluded_ids(conn, user)
+        scope = user.id if user is not None else None
+        if limit == _PUBLIC_PAGE:
+            body = cache.get_or_create(
+                ("opinion", limit),
+                float(settings.read_cache_ttl_s),
+                lambda: _compute_opinion(scope, limit),
+                scope=scope,
+            )
+            return Response(content=body, media_type="application/json")
+        return _json_response(
+            _opinion_payload(conn, user, settings, limit, _now())
         )
-        return {
-            "items": [
-                {
-                    **serialize.article(
-                        item.article,
-                        names.get(item.article.source_id),
-                        item.position,
-                        generic,
-                    ),
-                    "score": item.score,
-                }
-                for item in items
-            ]
-        }
 
     @app.get("/api/v1/search")
     def search(
@@ -683,7 +1116,11 @@ def create_app(
         ]
         names = {source.id: source.name
             for source in storage.list_sources(conn, include_removed=True)}
-        generic = serialize.generic_images(conn, pipeline.settings())
+        ideologies = _source_ideologies(conn)
+        generic = cached_generic_images(pipeline.settings())
+        titles = storage.title_versions(
+            conn, [article.id for article in articles]
+        )
         return {
             "items": [
                 serialize.article(
@@ -691,6 +1128,9 @@ def create_app(
                     names.get(article.source_id),
                     None,
                     generic,
+                    versions=titles.get(article.id),
+                    source_first_seen=article.first_seen,
+                    ideology=ideologies.get(article.source_id),
                 )
                 for article in articles
             ]
@@ -742,6 +1182,219 @@ def create_app(
             "taken_at": _iso(taken_at),
             "items": items,
         }
+
+    @app.get("/api/v1/ranking")
+    def media_ranking(
+        period: str = "week",
+        offset: int = 0,
+    ) -> Response:
+        if period not in ("week", "month"):
+            raise BadRequest("period debe ser week o month")
+        if not 0 <= offset <= 12:
+            raise BadRequest("offset debe estar entre 0 y 12")
+        settings = pipeline.settings()
+        span = ranking.period_range(period, offset, _now())
+
+        def compute() -> bytes:
+            conn = storage.connect(db_path)
+            try:
+                items = ranking.media_ranking(
+                    conn, span.start, span.end
+                )
+            finally:
+                conn.close()
+            ordered = sorted(
+                items,
+                key=lambda item: (
+                    -item.published,
+                    models.sort_key(item.source_name),
+                    item.source_id,
+                ),
+            )
+            return _json_bytes(
+                {
+                    "period": period,
+                    "start": span.start_date.isoformat(),
+                    "end": span.end_date.isoformat(),
+                    "label": span.label,
+                    "cadence_min": settings.cadence_min,
+                    "items": [
+                        {
+                            "source_id": item.source_id,
+                            "source_name": item.source_name,
+                            "ideology": item.ideology,
+                            "published": item.published,
+                            "title_changes": item.title_changes,
+                        }
+                        for item in ordered
+                    ],
+                }
+            )
+
+        body = cache.get_or_create(
+            ("ranking", period, offset, span.start_date.isoformat()),
+            float(settings.read_cache_ttl_s),
+            compute,
+        )
+        return Response(content=body, media_type="application/json")
+
+    def weekly_days_payload() -> bytes:
+        conn = storage.connect(db_path)
+        try:
+            items = storage.weekly_days(conn)
+        finally:
+            conn.close()
+        return _json_bytes(
+            {
+                "items": [
+                    {
+                        "day": item["day"].isoformat(),
+                        "created_at": _iso(item["created_at"]),
+                    }
+                    for item in items
+                ]
+            }
+        )
+
+    def weekly_payload(day) -> bytes:
+        conn = storage.connect(db_path)
+        try:
+            if day is None:
+                item = storage.latest_weekly_digest(conn)
+            else:
+                item = storage.weekly_digest_for_day(conn, day)
+        finally:
+            conn.close()
+        if item is None:
+            raise KeyError("Todavía no hay resumen semanal")
+        return _json_bytes(
+            {
+                "day": item["day"].isoformat(),
+                "created_at": _iso(item["created_at"]),
+                "items": item["items"],
+            }
+        )
+
+    @app.get("/api/v1/weekly")
+    def weekly_list() -> Response:
+        settings = pipeline.settings()
+        body = cache.get_or_create(
+            ("weekly", "list"),
+            float(settings.read_cache_ttl_s),
+            weekly_days_payload,
+        )
+        return Response(content=body, media_type="application/json")
+
+    @app.get("/api/v1/weekly/latest")
+    def weekly_latest() -> Response:
+        settings = pipeline.settings()
+        body = cache.get_or_create(
+            ("weekly", "latest"),
+            float(settings.read_cache_ttl_s),
+            lambda: weekly_payload(None),
+        )
+        return Response(content=body, media_type="application/json")
+
+    @app.get("/api/v1/weekly/{day}")
+    def weekly_day(day: str) -> Response:
+        parsed = _parse_day(day)
+        settings = pipeline.settings()
+        body = cache.get_or_create(
+            ("weekly", parsed.isoformat()),
+            float(settings.read_cache_ttl_s),
+            lambda: weekly_payload(parsed),
+        )
+        return Response(content=body, media_type="application/json")
+
+    @app.post("/api/v1/api-requests", status_code=201)
+    def request_api_access(
+        body: _ApiRequest,
+        request: Request,
+        conn=Depends(connection),
+    ) -> Response:
+        name = body.name.strip()
+        purpose = body.purpose.strip()
+        if not 2 <= len(name) <= 80:
+            raise BadRequest("El nombre debe tener entre 2 y 80 caracteres")
+        try:
+            email = accounts.validate_email(body.email.strip())
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from None
+        if not 10 <= len(purpose) <= 1000:
+            raise BadRequest(
+                "El propósito debe tener entre 10 y 1000 caracteres"
+            )
+        _check_api_request_ip(request)
+        client = public_api.create_request(
+            conn, name, email, purpose, _now()
+        )
+        _notify_api_request(conn, client)
+        return Response(
+            content=_json_bytes({"status": "pending"}),
+            status_code=201,
+            media_type="application/json",
+        )
+
+    @app.get("/api/public/v1/stories")
+    def public_stories(
+        request: Request,
+        from_: str | None = Query(None, alias="from"),
+        to: str | None = None,
+        q: str = "",
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        key: str | None = None,
+        conn=Depends(connection),
+    ) -> Response:
+        client = _authenticate_api_key(request, conn, key)
+        _check_api_client_rate(client)
+        today = _now().astimezone(models.TZ).date()
+        day_from = _parse_day(from_) if from_ else today - timedelta(days=1)
+        day_to = _parse_day(to) if to else today
+        if day_from > day_to:
+            raise BadRequest("from no puede ser posterior a to")
+        if (day_to - day_from).days + 1 > 31:
+            raise BadRequest("El rango no puede pasar de 31 días")
+        items = public_api.public_stories(
+            conn,
+            pipeline.settings(),
+            day_from,
+            day_to,
+            q,
+            limit,
+            offset,
+        )
+        root = config.public_url.rstrip("/")
+        for item in items:
+            item["url"] = root + item["url"]
+        return Response(
+            content=_json_bytes({"items": items}),
+            media_type="application/json",
+        )
+
+    @app.get("/api/public/v1/rss")
+    def public_rss(
+        request: Request,
+        key: str | None = None,
+        q: str = "",
+        conn=Depends(connection),
+    ) -> Response:
+        client = _authenticate_api_key(request, conn, key)
+        _check_api_client_rate(client)
+        today = _now().astimezone(models.TZ).date()
+        items = public_api.public_stories(
+            conn,
+            pipeline.settings(),
+            date(1970, 1, 1),
+            today,
+            q,
+            50,
+            0,
+        )
+        return Response(
+            content=public_api.rss(items, config.public_url),
+            media_type="application/rss+xml; charset=utf-8",
+        )
 
     @app.get("/api/v1/interest")
     def interest(
@@ -940,6 +1593,38 @@ def create_app(
             },
         }
 
+    @app.get("/api/v1/monitor")
+    def monitor_report(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> dict:
+        settings = pipeline.settings()
+        config_now = ai_config_store.effective()
+        last = pipeline.last_report
+        return monitor.report(
+            conn,
+            now=_now(),
+            settings=settings.monitor,
+            cadence_min=settings.cadence_min,
+            collection_enabled=not config.collection_disabled,
+            ai_ready=ai is not None and ai.ready,
+            ai_problem=(
+                ai.problem if ai is not None else "La IA está desactivada"
+            ),
+            ai_provider=PROVIDER_LABELS[config_now.chat_provider],
+            ai_model=config_now.chat_model,
+            budget_usd=config_now.monthly_budget_usd,
+            max_tag_attempts=config.ai.max_attempts,
+            cache_stats=cache.stats(),
+            last_cycle_at=(last.finished if last is not None else None),
+            last_cycle_duration_s=(
+                (last.finished - last.started).total_seconds()
+                if last is not None
+                else None
+            ),
+            last_cycle_errors=(last.errors if last is not None else ()),
+            started_at=started_at,
+        )
+
     async def _raw_body(request: Request) -> bytes:
         return await request.body()
 
@@ -965,18 +1650,35 @@ def create_app(
             for item in storage.list_sources(conn, include_removed=True)
             if item.id == source_id
         )
-        generic = serialize.generic_images(conn, pipeline.settings())
+        generic = cached_generic_images(pipeline.settings())
+        titles = storage.title_versions(
+            conn, [article.id for article, _, _ in items]
+        )
         return {
             "source": {
                 "id": source.id,
                 "name": source.name,
                 "category": source.category,
                 "home_url": source.home_url,
+                "ideology": source.ideology,
+                "ideology_label": models.IDEOLOGIES.get(
+                    source.ideology, models.UNASSIGNED_IDEOLOGY_LABEL
+                )
+                if source.ideology
+                else models.UNASSIGNED_IDEOLOGY_LABEL,
             },
             "fetched_at": _iso(fetched_at),
             "items": [
                 {
-                    **serialize.article(article, source.name, position, generic),
+                    **serialize.article(
+                        article,
+                        source.name,
+                        position,
+                        generic,
+                        versions=titles.get(article.id),
+                        source_first_seen=article.first_seen,
+                        ideology=source.ideology,
+                    ),
                     "heading_level": heading_level,
                 }
                 for article, position, heading_level in items
@@ -994,26 +1696,58 @@ def create_app(
             for source in storage.list_sources(conn, include_removed=True)
         }
         client, close = discovery_client()
+        needs_proxy = False
         try:
-            result = discovery.discover(client, body.url, existing)
-        except discovery.DiscoveryError as exc:
-            raise BadRequest(str(exc)) from None
+            try:
+                result = discovery.discover(client, body.url, existing)
+            except discovery.DiscoveryError as exc:
+                if not exc.retryable:
+                    raise BadRequest(str(exc)) from None
+                try:
+                    saved = proxy_config(conn)
+                except storage.SecretBoxError as exc:
+                    raise BadRequest(
+                        f"No se pudo leer la contraseña del proxy: {exc}"
+                    ) from None
+                proxied = (
+                    proxy_client(saved)
+                    if saved is not None and saved.enabled
+                    else None
+                )
+                if proxied is None:
+                    raise BadRequest(str(exc)) from None
+                try:
+                    result = discovery.discover(
+                        proxied, body.url, existing
+                    )
+                except discovery.DiscoveryError:
+                    raise BadRequest(str(exc)) from None
+                finally:
+                    proxied.close()
+                needs_proxy = True
         finally:
             if close:
                 client.close()
-        return _discovery(result)
+        return {**_discovery(result), "needs_proxy": needs_proxy}
 
     @app.get("/api/v1/sources")
     def list_sources(
         user=Depends(current_user), conn=Depends(connection)
     ) -> dict:
         sources = storage.list_sources(conn)
-        if user is None or not user.is_admin:
+        is_admin = user is not None and user.is_admin
+        if not is_admin:
             sources = [source for source in sources if source.enabled]
         excluded = _excluded_ids(conn, user)
+        states = proxy.all_source_states(conn) if is_admin else {}
         items = []
         for source in sources:
-            item = _source(source)
+            state = states.get(source.id)
+            item = _source(
+                source,
+                admin=is_admin,
+                proxy_until=state.proxy_until if state is not None else None,
+            )
             if user is not None:
                 item["in_feed"] = source.id not in excluded
             items.append(item)
@@ -1026,7 +1760,15 @@ def create_app(
         excluded = userdata.get_user_overrides(conn, user.id).get(
             "excluded_sources", []
         )
-        return {"excluded": _sorted_excluded(conn, excluded)}
+        return {
+            "excluded": _sorted_excluded(conn, excluded),
+            "order": {
+                category: list(source_ids)
+                for category, source_ids in _source_orders(
+                    conn, user
+                ).items()
+            },
+        }
 
     @app.put("/api/v1/me/sources")
     def put_my_sources(
@@ -1036,19 +1778,52 @@ def create_app(
     ) -> dict:
         excluded = set(body.excluded)
         sources = storage.list_sources(conn)
-        known = {source.id for source in sources}
-        unknown = excluded - known
+        categories = {source.id: source.category for source in sources}
+        unknown = excluded - set(categories)
         if unknown:
             raise BadRequest(f"La fuente '{sorted(unknown)[0]}' no existe")
         # También el administrador: excluir todas las activas deja la portada vacía.
         visible = {source.id for source in sources if source.enabled}
         if excluded and visible <= excluded:
             raise BadRequest("Deja al menos un periódico")
+        overrides = userdata.get_user_overrides(conn, user.id)
+        orders = _normalize_source_orders(
+            overrides.get("source_order", []), categories, frozenset()
+        )
+        if body.order is not None:
+            known_categories = set(categories.values())
+            for category, source_ids in body.order.items():
+                if category not in known_categories:
+                    raise BadRequest(
+                        f"La categoría '{category}' no existe"
+                    )
+                for source_id in source_ids:
+                    if source_id not in categories:
+                        raise BadRequest(
+                            f"La fuente '{source_id}' no existe"
+                        )
+                    if categories[source_id] != category:
+                        raise BadRequest(
+                            f"La fuente '{source_id}' no es de la "
+                            f"categoría '{category}'"
+                        )
+                orders[category] = list(source_ids)
+        order = {
+            category: _clean_category_order(
+                orders.get(category, []),
+                category,
+                categories,
+                excluded,
+            )
+            for category in _order_categories(categories)
+        }
         ordered = _sorted_excluded(conn, excluded)
         userdata.set_user_overrides(
-            conn, user.id, {"excluded_sources": ordered}
+            conn, user.id,
+            {"excluded_sources": ordered, "source_order": order},
         )
-        return {"excluded": ordered}
+        cache.invalidate_scope(user.id)
+        return {"excluded": ordered, "order": order}
 
     @app.post("/api/v1/sources", status_code=201)
     def create_source(
@@ -1074,6 +1849,10 @@ def create_app(
             raise BadRequest(
                 "Añade al menos un RSS o marca que se lea la portada"
             )
+        if body.proxy_mode not in proxy.PROXY_MODES:
+            raise BadRequest(
+                "El modo de proxy debe ser direct, auto o always"
+            )
 
         selector = (body.selector or "").strip() or None
         if selector is not None:
@@ -1094,6 +1873,11 @@ def create_app(
             created = storage.add_source(conn, source)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=_text(exc)) from None
+        if body.proxy_mode != "auto":
+            created = storage.update_source(
+                conn, created.id, None, None, proxy_mode=body.proxy_mode
+            )
+        cache.invalidate_all()
         return _source(created)
 
     @app.delete("/api/v1/sources/{source_id}", status_code=204)
@@ -1103,6 +1887,7 @@ def create_app(
         conn=Depends(connection),
     ) -> Response:
         storage.remove_source(conn, source_id)
+        cache.invalidate_all()
         return Response(status_code=204)
 
     @app.patch("/api/v1/sources/{source_id}")
@@ -1133,9 +1918,34 @@ def create_app(
             if body.category not in models.CATEGORIES:
                 raise BadRequest("La categoría debe ser general o deportes")
             category = body.category
+        proxy_mode = None
+        if "proxy_mode" in given:
+            if body.proxy_mode not in proxy.PROXY_MODES:
+                raise BadRequest(
+                    "El modo de proxy debe ser direct, auto o always"
+                )
+            proxy_mode = body.proxy_mode
+        ideology = None
+        ideology_given = "ideology" in given
+        if ideology_given:
+            ideology = body.ideology
+            if ideology is not None and ideology not in models.IDEOLOGIES:
+                raise BadRequest(
+                    "La línea ideológica debe ser una de: "
+                    + ", ".join(models.IDEOLOGIES)
+                )
+        extras = {"ideology": ideology} if ideology_given else {}
         updated = storage.update_source(
-            conn, source_id, enabled, cadence, name=name, category=category
+            conn,
+            source_id,
+            enabled,
+            cadence,
+            name=name,
+            category=category,
+            proxy_mode=proxy_mode,
+            **extras,
         )
+        cache.invalidate_all()
         return _source(updated)
 
     @app.get("/api/v1/settings")
@@ -1172,6 +1982,12 @@ def create_app(
             userdata.set_overrides(conn, admin_part)
         if user_part:
             userdata.set_user_overrides(conn, user.id, user_part)
+        # Invalidar solo después de guardar todo: si no, la petición siguiente
+        # podría recalcular con los ajustes viejos.
+        if admin_part:
+            cache.invalidate_all()
+        elif user_part:
+            cache.invalidate_scope(user.id)
         return settings_to_dict(effective_settings(conn, user))
 
     @app.post("/api/v1/views", status_code=201)
@@ -1213,6 +2029,7 @@ def create_app(
         view = views.create_view(
             conn, ai, user.id, name, description, settings.views, since
         )
+        cache.invalidate_scope(user.id)
         return _custom_view(view)
 
     @app.delete("/api/v1/views/{key}", status_code=204)
@@ -1226,6 +2043,7 @@ def create_app(
         if not (key.startswith("v") and key[1:].isdecimal()):
             raise KeyError(f"Vista '{key}' no existe")
         userdata.delete_view(conn, int(key[1:]), user.id)
+        cache.invalidate_scope(user.id)
         return Response(status_code=204)
 
     @app.post("/api/v1/cycle")
@@ -1240,6 +2058,181 @@ def create_app(
                 _account(item) for item in accounts.list_accounts(conn, _now())
             ]
         }
+
+    @app.get("/api/v1/api-clients")
+    def list_api_clients(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> dict:
+        return {"items": [_api_client(item) for item in public_api.list_clients(conn)]}
+
+    @app.post("/api/v1/api-clients/{client_id}/approve")
+    def approve_api_client(
+        client_id: int,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            key = public_api.approve(conn, client_id, _now())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        client = public_api.get_client(conn, client_id)
+        emailed = _send_api_key(conn, client, key)
+        cache.invalidate_all()
+        return {"key": key, "emailed": emailed}
+
+    @app.post("/api/v1/api-clients/{client_id}/reject")
+    def reject_api_client(
+        client_id: int,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            public_api.reject(conn, client_id, _now())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        cache.invalidate_all()
+        return _api_client(public_api.get_client(conn, client_id))
+
+    @app.post("/api/v1/api-clients/{client_id}/revoke")
+    def revoke_api_client(
+        client_id: int,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            public_api.revoke(conn, client_id, _now())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        cache.invalidate_all()
+        return _api_client(public_api.get_client(conn, client_id))
+
+    def x_payload(conn) -> dict:
+        settings = pipeline.settings()
+        try:
+            config_now = xbot.get_config(conn)
+        except storage.SecretBoxError as exc:
+            raise BadRequest(
+                f"No se pudieron leer las credenciales de X: {exc}"
+            ) from None
+        limit = (
+            config_now.daily_limit
+            if config_now is not None
+            else settings.x_daily_limit
+        )
+        if config.x_mode == "twikit":
+            ready = xbot.twikit_ready(
+                config.x_username,
+                config.x_password,
+                config.data_dir / "x_cookies.json",
+            )
+            username = config.x_username or ""
+            return {
+                "mode": "twikit",
+                "active": ready,
+                "has_credentials": ready,
+                "hints": {
+                    "username": username[-4:] if username else None
+                },
+                "daily_limit": limit,
+                "sent_today": xbot.sent_today(conn, _now()),
+                "reports": {
+                    "daily": settings.x_post_digest,
+                    "weekly": settings.x_post_weekly,
+                },
+                "queue": xbot.queue(conn, 50),
+            }
+        active = xbot.is_active(config_now)
+        return {
+            "mode": "api",
+            "active": active,
+            "has_credentials": active,
+            "hints": xbot.hints(config_now),
+            "daily_limit": limit,
+            "sent_today": xbot.sent_today(conn, _now()),
+            "reports": {
+                "daily": settings.x_post_digest,
+                "weekly": settings.x_post_weekly,
+            },
+            "queue": xbot.queue(conn, 50),
+        }
+
+    @app.get("/api/v1/x")
+    def get_x(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> dict:
+        return x_payload(conn)
+
+    @app.put("/api/v1/x")
+    def put_x(
+        body: _XUpdate,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            saved = xbot.get_config(conn)
+        except storage.SecretBoxError as exc:
+            raise BadRequest(
+                f"No se pudieron leer las credenciales de X: {exc}"
+            ) from None
+        given = body.model_fields_set
+        values = {
+            field: getattr(saved, field) if saved is not None else None
+            for field in (
+                "api_key",
+                "api_secret",
+                "access_token",
+                "access_secret",
+            )
+        }
+        for field in values:
+            if field in given:
+                value = (getattr(body, field) or "").strip()
+                if value:
+                    values[field] = value
+
+        if "daily_limit" in given and body.daily_limit is not None:
+            daily_limit = body.daily_limit
+            low, high = range_limits("x_daily_limit")
+            if not low <= daily_limit <= high:
+                raise BadRequest(
+                    f"El límite diario debe estar entre {low} y {high}"
+                )
+        elif saved is not None:
+            daily_limit = saved.daily_limit
+        else:
+            daily_limit = pipeline.settings().x_daily_limit
+
+        xbot.save_config(
+            conn,
+            **values,
+            daily_limit=daily_limit,
+            now=_now(),
+        )
+        cache.invalidate_all()
+        return x_payload(conn)
+
+    @app.delete("/api/v1/x", status_code=204)
+    def delete_x(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> Response:
+        xbot.delete_config(conn)
+        cache.invalidate_all()
+        return Response(status_code=204)
+
+    @app.delete("/api/v1/x/queue/{item_id}", status_code=204)
+    def discard_x_item(
+        item_id: int,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> Response:
+        try:
+            xbot.discard(conn, item_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        cache.invalidate_all()
+        return Response(status_code=204)
 
     @app.post("/api/v1/users", status_code=201)
     def create_account(
@@ -1323,6 +2316,189 @@ def create_app(
             "to": user.email,
         }
 
+    @app.get("/api/v1/proxy")
+    def get_proxy(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> dict:
+        return proxy_payload(conn, _now())
+
+    @app.put("/api/v1/proxy")
+    def put_proxy(
+        body: _ProxyUpdate,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            url = proxy.validate_url(body.url)
+        except proxy.ProxyConfigError as exc:
+            raise BadRequest(str(exc)) from None
+
+        given = body.model_fields_set
+        if "password" in given:
+            password = body.password or None
+        else:
+            try:
+                saved = proxy.get_config(conn)
+            except storage.SecretBoxError as exc:
+                raise BadRequest(
+                    "No se pudo conservar la contraseña del proxy: "
+                    f"{exc}"
+                ) from None
+            password = saved.password if saved is not None else None
+
+        username = (body.username or "").strip() or None
+        proxy.save_config(
+            conn,
+            url=url,
+            username=username,
+            password=password,
+            enabled=body.enabled,
+            now=_now(),
+        )
+        cache.invalidate_all()
+        return proxy_payload(conn, _now())
+
+    @app.delete("/api/v1/proxy", status_code=204)
+    def delete_proxy(
+        user=Depends(require_admin), conn=Depends(connection)
+    ) -> Response:
+        proxy.delete_config(conn)
+        cache.invalidate_all()
+        return Response(status_code=204)
+
+    @app.post("/api/v1/proxy/test")
+    def test_proxy(
+        body: _ProxyTest,
+        user=Depends(require_admin),
+        conn=Depends(connection),
+    ) -> dict:
+        try:
+            saved = proxy_config(conn)
+        except storage.SecretBoxError as exc:
+            return {
+                "ok": False,
+                "status": None,
+                "latency_ms": None,
+                "error": str(exc),
+            }
+        if saved is None:
+            return {
+                "ok": False,
+                "status": None,
+                "latency_ms": None,
+                "error": proxy.NO_PROXY_ERROR,
+            }
+        target = (body.url or "").strip()
+        if not target:
+            sources = [
+                source
+                for source in storage.list_sources(conn)
+                if source.enabled
+            ]
+            if not sources:
+                return {
+                    "ok": False,
+                    "status": None,
+                    "latency_ms": None,
+                    "error": "No hay ningún medio activo para probar",
+                }
+            target = sources[0].home_url
+        settings = pipeline.settings()
+        return proxy.test_proxy(
+            conn,
+            saved,
+            target,
+            settings.proxy,
+            config.settings.fetch.max_bytes,
+            _now(),
+            proxy_transport,
+        )
+
+    def preheat() -> None:
+        """Calcula por adelantado las páginas cubiertas de cada ámbito."""
+        conn = storage.connect(db_path)
+        try:
+            now = _now()
+            settings = pipeline.settings()
+            snapshot = cache.snapshot()
+            users = _users_with_session(conn, now)
+            with ranker.feed_memo():
+                _preheat_scope(
+                    cache,
+                    snapshot,
+                    conn,
+                    now,
+                    None,
+                    None,
+                    settings,
+                    ("general", "deportes"),
+                    _stories_payload,
+                    _opinion_payload,
+                )
+                for user in users:
+                    effective = effective_settings(conn, user)
+                    views = ["general", "deportes", "para-mi"]
+                    views += [
+                        f"v{view.id}"
+                        for view in userdata.list_views(conn, user.id)
+                    ]
+                    _preheat_scope(
+                        cache,
+                        snapshot,
+                        conn,
+                        now,
+                        user.id,
+                        user,
+                        effective,
+                        views,
+                        _stories_payload,
+                        _opinion_payload,
+                    )
+        finally:
+            conn.close()
+
+    def _users_with_session(conn, now):
+        return [
+            user
+            for user in (
+                accounts.get_account(conn, user_id, now)
+                for user_id in storage.active_session_user_ids(conn, now)
+            )
+            if user is not None
+        ]
+
+    set_preheat = getattr(pipeline, "set_preheat", None)
+    if set_preheat is not None:
+        set_preheat(preheat)
+
+    preheat_thread: threading.Thread | None = None
+
+    def startup_preheat() -> None:
+        nonlocal preheat_thread
+        mark = getattr(pipeline, "mark_preheat", None)
+        if mark is not None:
+            mark()
+
+        def run() -> None:
+            try:
+                preheat()
+            except Exception:
+                _LOGGER.exception("No se pudo precalentar al arrancar")
+
+        preheat_thread = threading.Thread(
+            target=run, name="readcache-preheat", daemon=True
+        )
+        preheat_thread.start()
+
+    def join_startup_preheat() -> None:
+        thread = preheat_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(_PREHEAT_JOIN_TIMEOUT_S)
+
+    app.state.startup_callbacks.append(startup_preheat)
+    app.state.shutdown_callbacks.append(join_startup_preheat)
+    app.state.shutdown_callbacks.append(cache.close)
+
     if config.frontend_dir is not None:
         app.mount(
             "/",
@@ -1369,6 +2545,10 @@ def _csrf_problem(request: Request) -> JSONResponse | None:
                 content={"error": "El cuerpo debe ser application/json"},
             )
     return None
+
+
+def _is_public_path(path: str) -> bool:
+    return path.startswith("/api/public/") or path == "/api/v1/api-requests"
 
 
 def _is_https(request: Request) -> bool:
@@ -1465,6 +2645,21 @@ def _account(item: accounts.Account) -> dict:
     }
 
 
+def _api_client(item: public_api.Client) -> dict:
+    return {
+        "id": item.id,
+        "name": item.name,
+        "email": item.email,
+        "purpose": item.purpose,
+        "status": item.status,
+        "key_hint": item.key_hint,
+        "created_at": _iso(item.created_at),
+        "decided_at": _iso(item.decided_at),
+        "last_used_at": _iso(item.last_used_at),
+        "requests": item.requests,
+    }
+
+
 def _invite_account(conn, config: Config, user_id: int) -> dict:
     token = accounts.create_invite(conn, user_id, _now())
     account_row = accounts.get_account(conn, user_id, _now())
@@ -1533,6 +2728,98 @@ def _excluded_ids(conn, user) -> frozenset[str]:
     )
 
 
+def _source_orders(conn, user) -> dict[str, tuple[str, ...]]:
+    """Orden de los medios de la cuenta por categoría; vacío sin sesión.
+
+    Devuelve una clave por cada categoría con alguna fuente no quitada, con
+    `general` primero. Cada lista quita los ids que ya no son fuentes de esa
+    categoría, los excluidos y los repetidos. El valor guardado antiguo (una
+    lista) se reparte por la categoría de cada fuente.
+    """
+    if user is None:
+        return {}
+    overrides = userdata.get_user_overrides(conn, user.id)
+    categories = {
+        source.id: source.category for source in storage.list_sources(conn)
+    }
+    orders = _normalize_source_orders(
+        overrides.get("source_order", []),
+        categories,
+        frozenset(overrides.get("excluded_sources", [])),
+    )
+    return {
+        category: tuple(source_ids)
+        for category, source_ids in orders.items()
+    }
+
+
+def _normalize_source_orders(raw, categories, excluded) -> dict[str, list[str]]:
+    """Reparte un orden guardado (lista antigua u objeto) por categoría.
+
+    La lista antigua conserva el orden relativo de cada categoría y descarta
+    las fuentes que ya no existen. El resultado trae una clave por cada
+    categoría con fuentes no quitadas, ya filtrada contra `excluded`.
+    """
+    if isinstance(raw, list):
+        stored: dict[str, list[str]] = {}
+        for source_id in raw:
+            category = categories.get(source_id)
+            if category is not None:
+                stored.setdefault(category, []).append(source_id)
+    elif isinstance(raw, dict):
+        stored = {
+            category: list(source_ids)
+            for category, source_ids in raw.items()
+            if isinstance(source_ids, list)
+        }
+    else:
+        stored = {}
+    return {
+        category: _clean_category_order(
+            stored.get(category, []), category, categories, excluded
+        )
+        for category in _order_categories(categories)
+    }
+
+
+def _order_categories(categories) -> list[str]:
+    """Categorías con fuentes, con `general` primero y el resto alfabético."""
+    return sorted(
+        set(categories.values()), key=lambda category: (
+            category != "general", category
+        )
+    )
+
+
+def _clean_category_order(
+    source_ids, category, categories, excluded
+) -> list[str]:
+    """Ids de un orden sin repetidos, desconocidos, excluidos ni ajenos.
+
+    De cada id repetido queda su primera aparición.
+    """
+    seen: set[str] = set()
+    cleaned = []
+    for source_id in source_ids:
+        if (
+            source_id in seen
+            or categories.get(source_id) != category
+            or source_id in excluded
+        ):
+            continue
+        seen.add(source_id)
+        cleaned.append(source_id)
+    return cleaned
+
+
+def _source_ideologies(conn) -> dict[str, str | None]:
+    """Línea ideológica de todas las fuentes, quitadas incluidas."""
+    return {
+        source.id: source.ideology
+        for source in storage.list_sources(conn, include_removed=True)
+    }
+
+
 def _sorted_excluded(conn, source_ids) -> list[str]:
     """Ids sin repetir y en el mismo orden alfabético que la columna."""
     names = {
@@ -1548,8 +2835,13 @@ def _sorted_excluded(conn, source_ids) -> list[str]:
     )
 
 
-def _source(source: models.SourceRow) -> dict:
-    return {
+def _source(
+    source: models.SourceRow,
+    *,
+    admin: bool = True,
+    proxy_until: datetime | None = None,
+) -> dict:
+    item = {
         "id": source.id,
         "name": source.name,
         "category": source.category,
@@ -1559,7 +2851,17 @@ def _source(source: models.SourceRow) -> dict:
         "origin": source.origin,
         "enabled": source.enabled,
         "cadence_min": source.cadence_min,
+        "ideology": source.ideology,
+        "ideology_label": models.IDEOLOGIES.get(
+            source.ideology, models.UNASSIGNED_IDEOLOGY_LABEL
+        )
+        if source.ideology
+        else models.UNASSIGNED_IDEOLOGY_LABEL,
     }
+    if admin:
+        item["proxy_mode"] = source.proxy_mode
+        item["proxy_until"] = _iso(proxy_until)
+    return item
 
 
 def _discovery(item: models.Discovery) -> dict:
@@ -1593,6 +2895,16 @@ def _usage(report: models.UsageReport) -> dict:
         "by_provider": [
             _usage_bucket(bucket) for bucket in report.by_provider
         ],
+        "month_kinds_by_day": [
+            {
+                "day": day.day,
+                "by_kind": {
+                    kind: _usage_kind(bucket)
+                    for kind, bucket in day.by_kind.items()
+                },
+            }
+            for day in report.month_kinds_by_day
+        ],
         "projection": {
             "month": report.projection.month,
             "spent_usd": report.projection.spent_usd,
@@ -1612,6 +2924,15 @@ def _usage_bucket(bucket: models.UsageBucket) -> dict:
         "calls": bucket.calls,
         "prompt_tokens": bucket.prompt_tokens,
         "completion_tokens": bucket.completion_tokens,
+    }
+
+
+def _usage_kind(bucket: models.UsageBucket) -> dict:
+    return {
+        "calls": bucket.calls,
+        "prompt_tokens": bucket.prompt_tokens,
+        "completion_tokens": bucket.completion_tokens,
+        "usd": bucket.usd,
     }
 
 

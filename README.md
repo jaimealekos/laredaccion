@@ -3,9 +3,10 @@
 <div align="justify">
 
 **Todas las portadas de la prensa en una sola página.** La Redacción lee cada pocos minutos las
-portadas de los periódicos que elijas y junta en una sola noticia lo que todos cuentan. Te enseña
-cómo lo titula cada medio y ordena la portada según lo que te interesa. Es software libre y se
-instala en tu propio equipo o servidor con Docker.
+portadas de los periódicos que elijas y junta en una sola noticia lo que todos cuentan. La IA
+reescribe cada titular a partir de los de todos los medios: quita el clickbait, deja los hechos y
+te enseña también cómo lo titula cada medio. Ordena la portada según lo que te interesa. Es software
+libre y se instala en tu propio equipo o servidor con Docker.
 
 </div>
 
@@ -22,26 +23,39 @@ instala en tu propio equipo o servidor con Docker.
 2. **Entiende cada titular.** Un modelo de IA etiqueta cada titular nuevo (tema, tipo de pieza, ámbito y
    protagonistas) y calcula su huella semántica.
 3. **Junta la misma noticia.** Cuando varios periódicos cuentan el mismo hecho, sus titulares se
-   agrupan en una sola **historia**, aunque cada uno lo diga con palabras distintas.
-4. **Mide la importancia.** Una historia que abre cinco portadas pesa más que una que solo da un
+   agrupan en una sola **historia**, aunque cada uno lo diga con palabras distintas. La agrupación
+   evita mezclar temas distintos y fusiona los seguimientos del mismo caso.
+4. **Reescribe el titular.** Con los titulares de todos los medios de la historia, la IA escribe un
+   único titular fáctico, sin clickbait, sin citas ni preguntas y sin adjetivos valorativos. Solo usa
+   datos presentes en los originales y se aplica a todas las noticias, también a las de un solo medio.
+5. **Mide la importancia.** Una historia que abre cinco portadas pesa más que una que solo da un
    medio en un rincón.
-5. **Aprende lo que te interesa sin preguntarte.** Se fija en qué miras, qué abres y cuánto tiempo
+6. **Aprende lo que te interesa sin preguntarte.** Se fija en qué miras, qué abres y cuánto tiempo
    lees. No hay botones de «me gusta».
-6. **Ordena y lo explica.** Cada historia dice por qué está donde está: interés, peso en las portadas
-   y frescura. Los pesos los ajustas tú.
-7. **Te resume el día.** Un resumen diario con lo más importante, escrito por la IA a partir de las
-   historias mejor situadas.
+7. **Ordena y lo explica.** Cada historia dice en su ficha por qué está donde está: interés, peso en
+   las portadas y frescura. Los pesos los ajustas tú.
+8. **Te resume el día y la semana.** Un resumen diario y otro semanal con lo más importante, escritos
+   por la IA a partir de las historias mejor situadas. Los dos se pueden publicar en X.
 
 **El resultado:** una sola portada con lo que importa hoy, sin repeticiones y en tu orden. Además:
 
-- **Comparar titulares.** Abres una historia y ves cómo la cuenta cada medio, uno al lado del otro.
+- **Titular reescrito y ficha completa.** El titular de la portada abre la historia; dentro están
+  todos los medios, el orden temporal en que publicaron, los titulares originales y los enlaces.
+- **Comparar titulares.** Ves cómo lo cuenta cada medio, uno al lado del otro, y qué medios lo dan y
+  cuáles no.
 - **Vistas a tu medida.** Escribe «Vivienda y alquiler en Madrid» y tienes una sección que se llena
   sola. Además vienen «Portada», «Para mí» y «Deportes».
-- **Opinión** aparte, con las columnas de cada medio.
-- **Búsqueda y archivo** de todo lo recogido (30 días por defecto).
+- **Opinión** aparte, con las columnas de cada medio, ordenadas por relevancia. Los artículos de
+  opinión no salen en la portada.
+- **Búsqueda, archivo y ranking de medios** (noticias y titulares cambiados por semana o mes).
 - **La portada de cada periódico** tal como la tiene ahora mismo.
+- **API pública y RSS** de solo lectura, con clave, filtrables por fecha y palabra.
 - **Varias cuentas.** Cada persona tiene su perfil, sus vistas y sus periódicos. El administrador
-  invita a las demás por correo.
+  invita a las demás por correo. Cada cuenta ordena sus periódicos por categoría; ese orden decide
+  qué titular abre cada historia.
+- **Bot de X opcional.** Publica en X lo que se encola y, si se activa, el resumen diario y el
+  semanal. Funciona con twikit y un túnel SOCKS; twikit usa la API interna de X, incumple sus reglas
+  de automatización y puede costar la suspensión de la cuenta: úsalo con una cuenta dedicada.
 
 ## Filosofía
 
@@ -59,9 +73,11 @@ arriba, es la noticia del día. Si solo la da una, eso también dice algo.
 portadas. Así no te quedas solo con tus temas, y una noticia grande te llega aunque nunca abras esa
 sección. El programa no busca que pases más rato en él.
 
-**La IA ordena, no escribe.** Solo lee titulares para agruparlos y etiquetarlos. No reescribe
-noticias ni se inventa nada. Cada titular lleva al periódico original, que es el que recibe la
-visita.
+**La IA reescribe los titulares, sin inventar.** Lee los titulares de todos los medios de una
+historia y escribe uno solo, fáctico y sin clickbait; no añade cifras ni nombres que no estén en los
+originales. El titular abre la ficha de la historia, donde están los medios, el orden en que
+publicaron y los enlaces a cada uno. La portada no te manda a un periódico concreto: te cuenta el
+hecho y te deja elegir dónde leerlo.
 
 **Es tuyo.** Corre en tu equipo, la fórmula está a la vista y nadie más sabe qué lees.
 
@@ -201,7 +217,8 @@ en lugar de una incidencia pública.
 ```sh
 cd backend && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 LAREDACCION_AI_DISABLED=1 .venv/bin/python -m laredaccion.main     # http://localhost:8098
-.venv/bin/python -m pytest -q && node --test ../frontend/tests/
+.venv/bin/python -m pytest -q
+cd .. && node --test frontend/tests/*.test.mjs
 ```
 
 ## Licencia

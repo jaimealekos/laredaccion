@@ -22,17 +22,24 @@ _ASK_KIND = "cluster"
 # Titulares de cada historia que ve DeepSeek: con uno solo era demasiado
 # estricto y rechazaba duplicados reales (02/12, «Rufián cabizbajo» / «Sin
 # fiesta en ERC»).
-_HEADLINES_PER_STORY = 3
+_HEADLINES_PER_STORY = 6
 
 _SYSTEM_PROMPT = (
-    "Decide si cada titular cuenta el mismo hecho concreto que la historia; "
-    "mismo tema general no basta. Responde solo con JSON con el esquema "
+    "Decide si cada titular cuenta exactamente el mismo hecho concreto que "
+    "la historia: mismo protagonista, mismo lugar y mismo suceso. Compartir "
+    "tema general, palabras como asalto, robo o vivienda, o un nombre no "
+    "basta. Si los protagonistas son personas distintas, o uno es una "
+    "noticia deportiva sobre un partido o una jugada y el otro un suceso, no "
+    "es el mismo hecho. Responde solo con JSON con el esquema "
     '{"same": [números de los pares que sí son el mismo hecho]}.'
 )
 
 _MERGE_SYSTEM_PROMPT = (
-    "Decide si cada par de historias cuenta el mismo hecho concreto; "
-    "mismo tema general no basta. Responde solo con JSON con el esquema "
+    "Decide si cada par de historias trata de la misma noticia o caso "
+    "principal, aunque una sea de seguimiento, reacción o detalle del mismo "
+    "suceso. Mismo protagonista y mismo suceso central basta. No es la misma "
+    "si son dos sucesos distintos que solo comparten un nombre o un tema. "
+    "Responde solo con JSON con el esquema "
     '{"same": [números de los pares que sí son el mismo hecho]}.'
 )
 
@@ -46,6 +53,24 @@ def decide(similarity: float, params: ClusterParams) -> str:
     return "new"
 
 
+def decide_for(
+    article: models.Article,
+    story: models.StoryRef,
+    similarity: float,
+    params: ClusterParams,
+) -> str:
+    """Como `decide`, pero un tema distinto nunca se acepta sin preguntar a la IA."""
+    result = decide(similarity, params)
+    if (
+        result == "same"
+        and article.topic
+        and story.topic
+        and article.topic != story.topic
+    ):
+        return "doubt"
+    return result
+
+
 def build_same_prompt(
     pairs: Sequence[tuple[models.Article, models.StoryRef]],
     headlines: dict[int, list[str]] | None = None,
@@ -56,8 +81,11 @@ def build_same_prompt(
     « / »; sin ellos, con su título.
     """
     lines = [
-        f"{index}. Titular: {article.title} | "
-        f"Historia: {_story_text(story, headlines)}"
+        f"{index}. Titular"
+        f"{f' (tema: {article.topic})' if article.topic else ''}: "
+        f"{article.title} | Historia"
+        f"{f' (tema: {story.topic})' if story.topic else ''}: "
+        f"{_story_text(story, headlines)}"
         for index, (article, story) in enumerate(pairs)
     ]
     user = (
@@ -117,7 +145,12 @@ def cluster_pending(
         if matrix is not None:
             similarities = matrix @ vector
             best_index = int(np.argmax(similarities))
-            decision = decide(float(similarities[best_index]), params)
+            decision = decide_for(
+                article,
+                story_refs[best_index],
+                float(similarities[best_index]),
+                params,
+            )
         else:
             best_index = -1
             decision = "new"
@@ -264,7 +297,25 @@ def _merge_duplicates(
         if story_a.id not in alive or story_b.id not in alive:
             continue
         if same:
-            storage.merge_stories(conn, story_a.id, story_b.id)
+            # Otra pasada pudo borrar una de las dos historias desde que se
+            # leyeron: se comprueba antes de fusionar y se salta si falta.
+            existing = {
+                row["id"]
+                for row in conn.execute(
+                    "SELECT id FROM stories WHERE id IN (?, ?)",
+                    (story_a.id, story_b.id),
+                )
+            }
+            for story_id in (story_a.id, story_b.id):
+                if story_id not in existing:
+                    alive.discard(story_id)
+            if story_a.id not in existing or story_b.id not in existing:
+                continue
+            try:
+                storage.merge_stories(conn, story_a.id, story_b.id)
+            except KeyError:
+                alive.discard(story_b.id)
+                continue
             alive.discard(story_b.id)
             merged += 1
         else:
@@ -285,8 +336,17 @@ def _place_among_created(
     if created and matrix is not None:
         similarities = matrix[np.asarray(created, dtype=np.intp)] @ vector
         best_position = int(np.argmax(similarities))
-        if float(similarities[best_position]) >= params.same_threshold:
-            index = created[best_position]
+        index = created[best_position]
+        candidate = story_refs[index]
+        if (
+            decide_for(
+                article,
+                candidate,
+                float(similarities[best_position]),
+                params,
+            )
+            == "same"
+        ):
             _assign_article(conn, article, index, matrix, story_refs)
             return True, matrix
 
@@ -298,6 +358,7 @@ def _place_among_created(
             title=article.title,
             centroid=vector,
             updated_at=article.first_seen,
+            topic=article.topic,
         )
     )
     created.append(len(story_refs) - 1)
@@ -357,4 +418,5 @@ def _replace_centroid(
         title=story.title,
         centroid=merged,
         updated_at=max(story.updated_at, article.first_seen),
+        topic=story.topic,
     )

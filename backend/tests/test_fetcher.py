@@ -930,3 +930,35 @@ def test_split_kicker_negrita_inicial_es_parte_del_titular():
     assert _kicker_of(
         '<h2><a href="/x"><span>Nadal</span> se pronuncia sobre sus hijos</a></h2>'
     )[0] is None
+
+
+def test_parse_rss_marca_el_origen_rss():
+    items = fetcher.parse_rss(RSS_MINIMO, "fuente")
+    assert items
+    assert all(item.origin == "rss" for item in items)
+
+
+def test_parse_home_marca_el_origen_home():
+    items = _home_items("www.elmundo.es")
+    assert items
+    assert all(item.origin == "home" for item in items)
+
+
+def test_merge_items_conserva_titular_y_origen_de_portada():
+    portada = [
+        _raw("https://ejemplo.es/a", title="Titular de portada", origin="home")
+    ]
+    rss = [
+        _raw(
+            "https://ejemplo.es/a",
+            title="Titular de RSS",
+            summary="Resumen RSS",
+            origin="rss",
+        )
+    ]
+
+    merged = fetcher.merge_items(portada, rss)
+
+    assert merged[0].title == "Titular de portada"
+    assert merged[0].origin == "home"
+    assert merged[0].summary == "Resumen RSS"

@@ -15,16 +15,25 @@ settings:
   snapshot_limit: 60
   # Hora local Europe/Madrid del resumen diario (0..23).
   digest_hour: 7
+  # Publicar en X los informes al generarse (se activan en Administración → Bot de X).
+  x_post_digest: false
+  x_post_weekly: false
   # Ventana en horas para que una historia actualizada entre en el feed (1..168).
   feed_window_hours: 36
   # Ventana en horas de los artículos de opinión (1..168).
   opinion_window_hours: 48
   # Máximo de artículos de un mismo medio en la sección Opinión (1..20).
   opinion_per_source_max: 3
+  # Segundos que se reutiliza en memoria una respuesta ya calculada (1..86400).
+  read_cache_ttl_s: 600
+  # Tope de memoria de la caché de lectura en MiB (1..4096).
+  read_cache_max_mb: 64
   # Páginas de artículo descargadas por ciclo para sacar firma e imagen (0..1000; 0 = apagado).
   author_fetch_max: 150
   # Artículos distintos mínimos para considerar genérica una imagen repetida (0..1000; 0 = apagado).
   generic_image_min_articles: 3
+  # Avisar por correo cuando un periódico o el proxy pasan a error o vuelven.
+  alerts_email: true
   # Titulares más cortos que esto se descartan en portada.
   min_title_len: 25
   # Vida media en horas del peso de un evento, por tipo de noticia.
@@ -37,10 +46,30 @@ settings:
     servicio: 24
     deportes: 18
     otros: 24
+  # Titulares generados por IA: medios distintos mínimos por historia, minutos
+  # antes de volver a intentarlo, crecimiento de medios que fuerza regenerar
+  # (0.3 = 30 %), historias como máximo por ciclo, historias por llamada y
+  # palabras máximas del titular generado.
+  headline_min_sources: 1
+  headline_min_interval_min: 60
+  headline_regen_growth: 0.3
+  headline_max_per_cycle: 40
+  headline_batch_size: 10
+  headline_max_words: 18
+  # Peticiones por hora que se admiten de cada clave de la API pública.
+  public_api_rate_per_hour: 600
+  # Resumen semanal: día de la semana (0 = lunes, 6 = domingo), hora local de
+  # Madrid en que se genera y grupos como máximo.
+  weekly_digest_weekday: 6
+  weekly_digest_hour: 9
+  weekly_digest_size: 10
+  # Tuits como máximo al día del bot de X (0 = no publica).
+  x_daily_limit: 10
   # Umbrales y ventana del agrupador de historias.
   cluster:
-    same_threshold: 0.75
+    same_threshold: 0.85
     doubt_threshold: 0.55
+    merge_threshold: 0.75
     window_hours: 48
   # Parámetros del cálculo del perfil de interés.
   interest:
@@ -61,6 +90,33 @@ settings:
   fetch:
     max_bytes: 5242880
     total_timeout_s: 30.0
+  # Proxy de descarga: fallos directos seguidos antes de quedarse en el proxy,
+  # horas que se queda, y plazo total de cada descarga por proxy (segundos).
+  proxy:
+    stick_after: 2
+    stick_hours: 6
+    timeout_s: 25.0
+  # Umbrales de las luces del monitor de estado.
+  monitor:
+    # La recogida de un medio lleva retraso grave pasadas estas cadencias.
+    stale_factor: 3
+    # Fallos seguidos que encienden en rojo la luz de un medio.
+    fail_streak_error: 3
+    # Porcentaje de recogidas correctas en 24 h que enciende el ámbar.
+    success_warn_pct: 90
+    # Titulares por debajo de esta fracción de la mediana en 24 h encienden el ámbar.
+    low_items_ratio: 0.5
+    # Minutos sin terminar un ciclo que encienden en rojo la luz de recogida.
+    cycle_stale_min: 5
+    # Artículos pendientes de etiquetar que encienden el ámbar de la IA.
+    pending_ai_warn: 200
+    # Porcentaje del presupuesto mensual que enciende el ámbar y el rojo.
+    budget_warn_pct: 75
+    budget_error_pct: 90
+    # Días que se conservan las filas de la tabla `cycles`.
+    cycles_keep_days: 30
+    # Horas mínimas entre dos correos de aviso de la misma clave.
+    alert_cooldown_hours: 6
 
 ai:
   # Proveedor y modelo de chat mientras el administrador no guarde otros.

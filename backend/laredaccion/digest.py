@@ -18,7 +18,7 @@ _SYSTEM = (
     "Eres el redactor jefe de un resumen diario de prensa española. "
     "Resume en 10–15 viñetas lo más importante del día, en markdown, con "
     "viñetas. Empieza por lo general y después añade una sección «Para ti». "
-    "Cita entre paréntesis cuántos medios lo llevan y sus nombres. "
+    "No cites los medios ni su número en el texto de la viñeta: se muestran aparte. "
     "No inventes nada que no esté en los titulares. "
     "Cada viñeta debe indicar en «stories» los números de las historias en "
     "que se basa. "

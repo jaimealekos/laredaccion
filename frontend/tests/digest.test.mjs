@@ -20,6 +20,28 @@ test("stripSourceLists acepta «1 medio» y textos sin lista", () => {
   assert.deepEqual(stripSourceLists(null), { text: "", names: [] });
 });
 
+test("stripSourceLists quita el recuento solo y la lista tras el recuento", () => {
+  assert.deepEqual(
+    stripSourceLists(
+      "El Bernabéu supera el test del ruido (12 medios).",
+    ),
+    { text: "El Bernabéu supera el test del ruido.", names: [] },
+  );
+  assert.deepEqual(
+    stripSourceLists(
+      "El último tabú de Alemania, según analizan 13 medios (El Mundo, infoLibre y ABC).",
+    ),
+    {
+      text: "El último tabú de Alemania, según analizan 13 medios.",
+      names: ["El Mundo", "infoLibre", "ABC"],
+    },
+  );
+  assert.deepEqual(stripSourceLists("Habla el PP (PP) de Madrid"), {
+    text: "Habla el PP (PP) de Madrid",
+    names: [],
+  });
+});
+
 test("digestSections usa el detalle con titulares cuando existe", () => {
   const sections = digestSections({
     text: "ignorado",

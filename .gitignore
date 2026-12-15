@@ -11,3 +11,5 @@ secret.key
 logs/
 .venv/
 .claude/launch.json
+tmp/
+/tunnel/

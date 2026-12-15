@@ -5,10 +5,12 @@ export const ADMIN_PAGES = [
   { key: "recogida", path: "#/admin", label: "Recogida y archivo" },
   { key: "periodicos", path: "#/admin/periodicos", label: "Periódicos" },
   { key: "cuentas", path: "#/admin/cuentas", label: "Cuentas" },
+  { key: "accesos", path: "#/admin/accesos", label: "Accesos API" },
+  { key: "x", path: "#/admin/x", label: "Bot de X" },
   { key: "correo", path: "#/admin/correo", label: "Correo" },
+  { key: "proxy", path: "#/admin/proxy", label: "Proxy" },
   { key: "ia", path: "#/admin/ia", label: "Motor de IA" },
   { key: "consumo", path: "#/admin/consumo", label: "Consumo IA" },
-  { key: "estado", path: "#/admin/estado", label: "Estado" },
 ];
 
 const ADMIN_KEYS = new Set(ADMIN_PAGES.map((item) => item.key));
@@ -21,20 +23,30 @@ export function adminPage(segments) {
 
 const OLD_ROUTES = {
   consumo: "#/admin/consumo",
-  estado: "#/admin/estado",
   cuentas: "#/admin/cuentas",
 };
 
 /** Nueva ruta para una ruta vieja, o null. */
 export function adminRedirect(segments) {
-  const key = Array.isArray(segments) ? segments[0] : null;
-  return OLD_ROUTES[key] ?? null;
+  if (!Array.isArray(segments)) return null;
+  if (segments[0] === "admin" && segments[1] === "estado") return "#/estado";
+  return OLD_ROUTES[segments[0]] ?? null;
 }
 
 /** Categorías de una fuente, con las etiquetas del selector. */
 export const SOURCE_CATEGORIES = [
   { value: "general", label: "General" },
   { value: "deportes", label: "Deportes" },
+];
+
+/** Líneas ideológicas editables de un medio; el valor vacío es «sin asignar». */
+export const IDEOLOGY_OPTIONS = [
+  { value: "", label: "Sin asignar" },
+  { value: "izquierda", label: "Izquierda" },
+  { value: "centroizquierda", label: "Centroizquierda" },
+  { value: "centro", label: "Centro" },
+  { value: "centroderecha", label: "Centroderecha" },
+  { value: "derecha", label: "Derecha" },
 ];
 
 const SOURCE_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -71,6 +83,7 @@ export function discoveryCard(discovery) {
     scrapeHome: Boolean(discovery?.scrape_home),
     selector: discovery?.selector ? String(discovery.selector) : null,
     notes: Array.isArray(discovery?.notes) ? [...discovery.notes] : [],
+    needsProxy: Boolean(discovery?.needs_proxy),
     sample: sample.slice(0, 8),
   };
 }
@@ -113,4 +126,16 @@ export function mailState(mail) {
     address: null,
     title: "Sin configurar: las invitaciones se copian a mano",
   };
+}
+
+/** Datos de Administración → Periódicos; si el proxy falla, falla la página. */
+export async function loadSourcesAdmin(api) {
+  const [data, proxy] = await Promise.all([api.sources(), api.proxy()]);
+  return { items: data.items ?? [], proxy };
+}
+
+/** Datos de Administración → Correo; si los ajustes fallan, falla la página. */
+export async function loadMailAdmin(api) {
+  const [mail, settings] = await Promise.all([api.mail(), api.settings()]);
+  return { mail, settings };
 }

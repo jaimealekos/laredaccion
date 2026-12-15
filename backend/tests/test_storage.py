@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from laredaccion import models, storage
+from laredaccion import accounts, models, storage
 
 UTC = timezone.utc
 
@@ -44,6 +44,7 @@ def _item(
     position=None,
     heading_level=None,
     author=None,
+    origin="rss",
 ):
     return models.RawItem(
         source_id=source_id,
@@ -56,6 +57,7 @@ def _item(
         position=position,
         heading_level=heading_level,
         author=author,
+        origin=origin,
     )
 
 
@@ -1233,5 +1235,227 @@ def test_connect_migra_una_base_sin_detail_en_digests(tmp_path):
             )
         }
         assert "front_snapshots" in tables
+    finally:
+        conn.close()
+
+
+def test_active_session_user_ids_compara_fechas_parseadas(tmp_path):
+    now = datetime(2026, 12, 4, 8, 0, tzinfo=UTC)
+    conn = storage.connect(tmp_path / "sesiones.sqlite")
+    try:
+        expired = accounts.create_user(
+            conn, "caduca", "caduca@example.com"
+        )
+        alive = accounts.create_user(conn, "vive", "vive@example.com")
+        with conn:
+            # Caducó a las 07:30 UTC, aunque su texto ISO ordena después.
+            conn.execute(
+                """
+                INSERT INTO sessions
+                  (token_hash, user_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    "caduca",
+                    expired.id,
+                    "2026-12-04T00:00:00+00:00",
+                    "2026-12-04T09:30:00+02:00",
+                ),
+            )
+            # Sigue vigente a las 08:30 UTC, aunque su texto ordena antes.
+            conn.execute(
+                """
+                INSERT INTO sessions
+                  (token_hash, user_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    "vive",
+                    alive.id,
+                    "2026-12-04T00:00:00+00:00",
+                    "2026-12-04T06:30:00-02:00",
+                ),
+            )
+
+        assert storage.active_session_user_ids(conn, now) == [alive.id]
+    finally:
+        conn.close()
+
+
+def test_normalize_title_colapsa_comillas_y_mayusculas():
+    assert storage.normalize_title("  «Hola»   MUNDO  ") == '"hola" mundo'
+    assert storage.normalize_title("“Hola” mundo") == '"hola" mundo'
+    assert storage.normalize_title("‘Hola’ mundo") == "'hola' mundo"
+
+
+def test_article_titles_guarda_la_version_inicial_con_su_origen(conn):
+    storage.sync_sources(conn, [_source()])
+    now = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+
+    article_id = _run_fetch(
+        conn, "uno", now, [_item(url="https://uno.example/a", origin="home")]
+    )[0]
+
+    rows = conn.execute(
+        "SELECT article_id, title, origin, seen_at FROM article_titles"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["article_id"] == article_id
+    assert rows[0]["origin"] == "home"
+    assert rows[0]["title"] == "Titular"
+
+
+def test_titular_cambiado_en_el_mismo_origen_actualiza_el_articulo(conn):
+    storage.sync_sources(conn, [_source()])
+    url = "https://uno.example/a"
+    first = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+    article_id = _run_fetch(
+        conn, "uno", first, [_item(url=url, title="Titular", origin="rss")]
+    )[0]
+
+    same = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+    _run_fetch(
+        conn, "uno", same, [_item(url=url, title="Titular", origin="rss")]
+    )
+    assert conn.execute("SELECT COUNT(*) FROM article_titles").fetchone()[0] == 1
+
+    changed = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+    _run_fetch(
+        conn,
+        "uno",
+        changed,
+        [_item(url=url, title="Titular nuevo", origin="rss")],
+    )
+
+    article = storage.articles_by_ids(conn, [article_id])[0]
+    assert article.title == "Titular nuevo"
+    versions = storage.title_versions(conn, [article_id])[article_id]
+    assert [row["title"] for row in versions] == ["Titular", "Titular nuevo"]
+    assert versions[-1]["seen_at"] == changed
+
+
+def test_titular_de_otra_via_no_cambia_el_del_articulo(conn):
+    storage.sync_sources(conn, [_source()])
+    url = "https://uno.example/a"
+    first = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+    article_id = _run_fetch(
+        conn, "uno", first, [_item(url=url, title="Titular casa", origin="home")]
+    )[0]
+
+    second = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+    _run_fetch(
+        conn, "uno", second, [_item(url=url, title="Titular RSS", origin="rss")]
+    )
+    article = storage.articles_by_ids(conn, [article_id])[0]
+    assert article.title == "Titular casa"
+    versions = storage.title_versions(conn, [article_id])[article_id]
+    assert [row["title"] for row in versions] == ["Titular casa"]
+
+    third = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+    _run_fetch(
+        conn,
+        "uno",
+        third,
+        [_item(url=url, title="Titular RSS 2", origin="rss")],
+    )
+    article = storage.articles_by_ids(conn, [article_id])[0]
+    assert article.title == "Titular casa"
+    versions = storage.title_versions(conn, [article_id])[article_id]
+    assert [row["title"] for row in versions] == ["Titular casa"]
+
+
+def test_articulo_antiguo_sin_historial_estrena_version_inicial(conn):
+    storage.sync_sources(conn, [_source()])
+    url = "https://uno.example/a"
+    first = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+    article_id = _run_fetch(conn, "uno", first, [_item(url=url)])[0]
+    conn.execute("DELETE FROM article_titles")
+
+    second = datetime(2026, 11, 26, 9, 0, tzinfo=UTC)
+    _run_fetch(conn, "uno", second, [_item(url=url, title="Titular")])
+    versions = storage.title_versions(conn, [article_id])[article_id]
+    assert len(versions) == 1
+
+    third = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+    _run_fetch(conn, "uno", third, [_item(url=url, title="Titular nuevo")])
+    assert (
+        storage.articles_by_ids(conn, [article_id])[0].title == "Titular nuevo"
+    )
+
+
+def test_title_versions_va_en_bloque_y_solo_del_origen_inicial(conn):
+    storage.sync_sources(conn, [_source()])
+    first = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+    ids = _run_fetch(
+        conn,
+        "uno",
+        first,
+        [
+            _item(url="https://uno.example/a", title="A"),
+            _item(url="https://uno.example/b", title="B"),
+        ],
+    )
+
+    assert storage.title_versions(conn, ids) == {
+        ids[0]: [{"title": "A", "seen_at": first}],
+        ids[1]: [{"title": "B", "seen_at": first}],
+    }
+    assert storage.title_versions(conn, []) == {}
+
+
+def test_update_source_guarda_ideologia_y_la_puede_borrar(conn):
+    storage.sync_sources(conn, [_source()])
+
+    assert storage.update_source(
+        conn, "uno", None, None, ideology="derecha"
+    ).ideology == "derecha"
+    assert storage.update_source(
+        conn, "uno", None, None, ideology=None
+    ).ideology is None
+
+
+def test_connect_migra_una_base_sin_ideologia_ni_historial_de_titulares(tmp_path):
+    path = tmp_path / "antigua-ideologia.sqlite"
+    raw = sqlite3.connect(path)
+    try:
+        raw.execute(
+            """
+            CREATE TABLE sources (
+              id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+              home_url TEXT NOT NULL, rss_urls TEXT NOT NULL,
+              scrape_home INTEGER NOT NULL, selector TEXT,
+              enabled INTEGER NOT NULL DEFAULT 1, cadence_min INTEGER,
+              origin TEXT NOT NULL DEFAULT 'config',
+              removed INTEGER NOT NULL DEFAULT 0,
+              proxy_mode TEXT NOT NULL DEFAULT 'auto'
+            )
+            """
+        )
+        raw.execute(
+            "INSERT INTO sources (id, name, category, home_url, rss_urls, scrape_home)"
+            " VALUES ('medio', 'Medio', 'general', 'https://m.example', '[]', 1)"
+        )
+        raw.execute("PRAGMA user_version = 1")
+        raw.commit()
+    finally:
+        raw.close()
+
+    conn = storage.connect(path)
+    try:
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(sources)")
+        }
+        assert "ideology" in columns
+        row = conn.execute(
+            "SELECT ideology FROM sources WHERE id = 'medio'"
+        ).fetchone()
+        assert row["ideology"] is None
+        tables = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "article_titles" in tables
     finally:
         conn.close()

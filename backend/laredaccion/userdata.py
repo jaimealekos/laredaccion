@@ -538,6 +538,9 @@ def ai_usage_report(
     projection = _usage_projection(
         conn, now_utc, month_start, month_start_utc, month_end_utc, spent
     )
+    month_kinds_by_day = _month_kinds_by_day(
+        conn, month_days, month_start_utc, month_end_utc
+    )
 
     return models.UsageReport(
         generated_at=now_utc,
@@ -548,6 +551,7 @@ def ai_usage_report(
         by_model=by_model,
         by_provider=by_provider,
         projection=projection,
+        month_kinds_by_day=month_kinds_by_day,
     )
 
 
@@ -611,6 +615,60 @@ def _group_buckets(
         (_iso(start), _iso(end)),
     ).fetchall()
     return tuple(_usage_bucket(row["key"], row) for row in rows)
+
+
+def _month_kinds_by_day(
+    conn: sqlite3.Connection,
+    days: Sequence[date],
+    start: datetime,
+    end: datetime,
+) -> tuple[models.UsageKindDay, ...]:
+    """Consumo de cada día del mes, desglosado por tipo de llamada."""
+    rows = conn.execute(
+        """
+        SELECT ts, kind, prompt_tokens, completion_tokens, allowance_usd
+        FROM ai_usage
+        WHERE ts >= ? AND ts < ?
+        """,
+        (_iso(start), _iso(end)),
+    ).fetchall()
+
+    totals: dict[date, dict[str, dict[str, float | int]]] = {}
+    for row in rows:
+        day = _parse_dt(row["ts"]).astimezone(models.TZ).date()
+        by_kind = totals.setdefault(day, {})
+        entry = by_kind.setdefault(
+            row["kind"],
+            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0},
+        )
+        entry["calls"] += 1
+        entry["prompt_tokens"] += row["prompt_tokens"]
+        entry["completion_tokens"] += row["completion_tokens"]
+        entry["usd"] += float(row["allowance_usd"])
+
+    result: list[models.UsageKindDay] = []
+    for day in days:
+        by_kind = totals.get(day, {})
+        ordered = sorted(
+            by_kind.items(),
+            key=lambda item: (-float(item[1]["usd"]), item[0]),
+        )
+        result.append(
+            models.UsageKindDay(
+                day=day.isoformat(),
+                by_kind={
+                    kind: models.UsageBucket(
+                        key=kind,
+                        usd=float(values["usd"]),
+                        calls=int(values["calls"]),
+                        prompt_tokens=int(values["prompt_tokens"]),
+                        completion_tokens=int(values["completion_tokens"]),
+                    )
+                    for kind, values in ordered
+                },
+            )
+        )
+    return tuple(result)
 
 
 def _usage_bucket(key: str, row: sqlite3.Row) -> models.UsageBucket:
