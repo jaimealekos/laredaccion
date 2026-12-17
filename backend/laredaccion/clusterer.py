@@ -19,6 +19,8 @@ _LOGGER = logging.getLogger(__name__)
 _MAX_ARTICLES = 500
 _DOUBT_BATCH = 30
 _ASK_KIND = "cluster"
+# La fusión de historias duplicadas es otra función con su propio gasto.
+_MERGE_KIND = "merge"
 # Titulares de cada historia que ve DeepSeek: con uno solo era demasiado
 # estricto y rechazaba duplicados reales (02/12, «Rufián cabizbajo» / «Sin
 # fiesta en ERC»).
@@ -37,11 +39,20 @@ _SYSTEM_PROMPT = (
 _MERGE_SYSTEM_PROMPT = (
     "Decide si cada par de historias trata de la misma noticia o caso "
     "principal, aunque una sea de seguimiento, reacción o detalle del mismo "
-    "suceso. Mismo protagonista y mismo suceso central basta. No es la misma "
-    "si son dos sucesos distintos que solo comparten un nombre o un tema. "
-    "Responde solo con JSON con el esquema "
+    "suceso. También es la misma noticia si ambas recogen el mismo anuncio, "
+    "informe, rueda de prensa o decisión oficial, aunque cada titular "
+    "destaque un dato, un aspecto o una parte distinta de ese mismo anuncio "
+    "(por ejemplo, un balance y una previsión presentados juntos, o varios "
+    "asuntos anunciados a la vez por el mismo organismo). No es la misma si "
+    "son noticias distintas del mismo organismo, lugar o tema sin un mismo "
+    "anuncio o suceso central (por ejemplo, previsiones del tiempo de "
+    "ciudades o días distintos). Responde solo con JSON con el esquema "
     '{"same": [números de los pares que sí son el mismo hecho]}.'
 )
+
+# En un ciclo normal solo se revisan pares en los que alguna historia se haya
+# actualizado hace poco: las parejas antiguas ya se preguntaron o descartaron.
+_MERGE_ACTIVE_WINDOW = timedelta(minutes=15)
 
 
 def decide(similarity: float, params: ClusterParams) -> str:
@@ -230,23 +241,63 @@ def merge_duplicates(
     conn, ai: AIClient, params: ClusterParams, now: datetime
 ) -> int:
     """Fusiona historias duplicadas confirmadas por la IA."""
-    merged, _asked = _merge_duplicates(conn, ai, params, now)
+    merged, _asked = _merge_duplicates(
+        conn, ai, params, now, active_only=False
+    )
     return merged
 
 
 def _merge_duplicates(
-    conn, ai: AIClient, params: ClusterParams, now: datetime
+    conn,
+    ai: AIClient,
+    params: ClusterParams,
+    now: datetime,
+    active_only: bool = True,
 ) -> tuple[int, int]:
-    """Fusiona duplicados y devuelve (fusiones, pares preguntados)."""
+    """Fusiona duplicados y devuelve (fusiones, pares preguntados).
+
+    Con `active_only`, solo considera pares en los que al menos una historia
+    se haya actualizado en los últimos minutos; la función pública
+    `merge_duplicates` recorre toda la ventana.
+    """
     since = now - timedelta(hours=params.window_hours)
     stories = storage.recent_stories(conn, since)
-    rejected = storage.merge_rejections(conn)
-
+    if len(stories) < 2:
+        return 0, 0
+    matrix = np.stack([story.centroid for story in stories])
+    rejection_times = storage.merge_rejection_times(conn)
     candidates: list[tuple[float, models.StoryRef, models.StoryRef]] = []
-    if len(stories) > 1:
+    if active_only:
+        active_indices = [
+            index
+            for index, story in enumerate(stories)
+            if story.updated_at >= now - _MERGE_ACTIVE_WINDOW
+        ]
+        if not active_indices:
+            return 0, 0
+        similarities = matrix @ matrix[active_indices].T
+        seen: set[tuple[int, int]] = set()
+        for column, index in enumerate(active_indices):
+            story = stories[index]
+            scores = similarities[:, column]
+            rows = np.nonzero(scores >= params.merge_threshold)[0]
+            for row in rows.tolist():
+                if row == index:
+                    continue
+                other = stories[row]
+                story_a, story_b = (
+                    (other, story) if other.id < story.id else (story, other)
+                )
+                key = (story_a.id, story_b.id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if _still_rejected(story_a, story_b, rejection_times):
+                    continue
+                candidates.append((float(scores[row]), story_a, story_b))
+    else:
         # Miles de historias en la ventana: el producto de matrices evita
         # millones de comparaciones en Python.
-        matrix = np.stack([story.centroid for story in stories])
         similarities = matrix @ matrix.T
         rows, cols = np.nonzero(
             np.triu(similarities >= params.merge_threshold, k=1)
@@ -256,13 +307,13 @@ def _merge_duplicates(
             story_a, story_b = (
                 (first, second) if first.id < second.id else (second, first)
             )
-            if (story_a.id, story_b.id) in rejected:
+            if _still_rejected(story_a, story_b, rejection_times):
                 continue
             candidates.append(
                 (float(similarities[row, col]), story_a, story_b)
             )
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
+    candidates.sort(key=lambda item: (-item[0], item[1].id, item[2].id))
     candidates = candidates[:_DOUBT_BATCH]
     if not candidates:
         return 0, 0
@@ -282,7 +333,7 @@ def _merge_duplicates(
         + "(lista vacía si ninguno)."
     )
     try:
-        data = ai.chat_json(_ASK_KIND, _MERGE_SYSTEM_PROMPT, user)
+        data = ai.chat_json(_MERGE_KIND, _MERGE_SYSTEM_PROMPT, user)
     except AIError as exc:
         _LOGGER.warning(
             "Fusión: la IA falló (%s); se reintentará en el siguiente ciclo",
@@ -291,36 +342,90 @@ def _merge_duplicates(
         return 0, len(candidates)
 
     results = parse_same_response(data, len(candidates))
-    alive = {story.id for story in stories}
-    merged = 0
+    # Un par puede encadenarse con otro (A~B y B~C aunque C no se haya
+    # emparejado directamente con A): se fusionan componentes completos.
+    parents: dict[int, int] = {}
+
+    def find(story_id: int) -> int:
+        parent = parents.setdefault(story_id, story_id)
+        if parent != story_id:
+            parent = find(parent)
+            parents[story_id] = parent
+        return parent
+
+    def union(first: int, second: int) -> None:
+        root_first, root_second = find(first), find(second)
+        if root_first != root_second:
+            parents[max(root_first, root_second)] = min(
+                root_first, root_second
+            )
+
     for (_similarity, story_a, story_b), same in zip(candidates, results):
-        if story_a.id not in alive or story_b.id not in alive:
-            continue
         if same:
-            # Otra pasada pudo borrar una de las dos historias desde que se
-            # leyeron: se comprueba antes de fusionar y se salta si falta.
-            existing = {
-                row["id"]
-                for row in conn.execute(
-                    "SELECT id FROM stories WHERE id IN (?, ?)",
-                    (story_a.id, story_b.id),
-                )
-            }
-            for story_id in (story_a.id, story_b.id):
-                if story_id not in existing:
-                    alive.discard(story_id)
-            if story_a.id not in existing or story_b.id not in existing:
-                continue
+            union(story_a.id, story_b.id)
+    groups: dict[int, list[int]] = {}
+    for story_id in list(parents):
+        groups.setdefault(find(story_id), []).append(story_id)
+
+    merged = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        live = [
+            story_id
+            for story_id in sorted(members)
+            if conn.execute(
+                "SELECT 1 FROM stories WHERE id = ?", (story_id,)
+            ).fetchone()
+        ]
+        if len(live) < 2:
+            continue
+        keep_id = live[0]
+        for drop_id in live[1:]:
             try:
-                storage.merge_stories(conn, story_a.id, story_b.id)
+                storage.merge_stories(conn, keep_id, drop_id)
             except KeyError:
-                alive.discard(story_b.id)
                 continue
-            alive.discard(story_b.id)
             merged += 1
-        else:
-            storage.reject_merge(conn, story_a.id, story_b.id)
+
+    candidate_ids = {
+        story.id for _sim, story_a, story_b in candidates
+        for story in (story_a, story_b)
+    }
+    remaining = {
+        row["id"]
+        for row in conn.execute(
+            "SELECT id FROM stories WHERE id IN ("
+            + ",".join("?" * len(candidate_ids))
+            + ")",
+            sorted(candidate_ids),
+        )
+    }
+    for (_similarity, story_a, story_b), same in zip(candidates, results):
+        if (
+            not same
+            and story_a.id in remaining
+            and story_b.id in remaining
+        ):
+            storage.reject_merge(conn, story_a.id, story_b.id, at=now)
     return merged, len(candidates)
+
+
+def _still_rejected(
+    story_a: models.StoryRef,
+    story_b: models.StoryRef,
+    rejection_times: dict[tuple[int, int], datetime],
+) -> bool:
+    """El rechazo solo caduca si las dos historias han cambiado después."""
+    rejected_at = rejection_times.get(
+        (min(story_a.id, story_b.id), max(story_a.id, story_b.id))
+    )
+    if rejected_at is None:
+        return False
+    return not (
+        story_a.updated_at > rejected_at
+        and story_b.updated_at > rejected_at
+    )
 
 
 def _place_among_created(

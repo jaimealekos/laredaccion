@@ -41,6 +41,8 @@ IDS_REPOSITORIO = {
     "elconfidencial",
     "marca",
     "as",
+    "efe",
+    "europapress",
 }
 
 
@@ -53,10 +55,10 @@ def _write_config(tmp_path, sources=SOURCE_ABC, settings=SETTINGS_VACIOS):
 
 
 # Criterio 1
-def test_load_config_del_repositorio_devuelve_21_fuentes_y_valores_por_defecto():
+def test_load_config_del_repositorio_devuelve_23_fuentes_y_valores_por_defecto():
     cfg = config.load_config(CONFIG_DIR, AI_KEY)
 
-    assert len(cfg.sources) == 21
+    assert len(cfg.sources) == 23
     assert {source.id for source in cfg.sources} == IDS_REPOSITORIO
     assert cfg.sources[0] == SourceDef(
         id="elpais",
@@ -69,6 +71,17 @@ def test_load_config_del_repositorio_devuelve_21_fuentes_y_valores_por_defecto()
         scrape_home=False,
         selector=None,
     )
+    by_id = {source.id: source for source in cfg.sources}
+    assert by_id["efe"].rss_urls == ()
+    assert by_id["efe"].wp_json_urls == (
+        "https://efe.com/wp-json/wp/v2/posts?per_page=100"
+        "&_fields=link,title,date_gmt,excerpt",
+    )
+    assert by_id["europapress"].rss_urls == (
+        "https://www.europapress.es/rss/rss.aspx",
+    )
+    assert by_id["europapress"].scrape_home is True
+    assert by_id["europapress"].selector == 'a[href*="/noticia-"]'
     assert cfg.settings == config.Settings()
     assert cfg.ai.default_chat_provider == "opencode_go"
     assert cfg.ai.default_chat_model == "deepseek-v4.1-flash"
@@ -121,6 +134,20 @@ def test_fuente_sin_rss_y_sin_scrape_home_lanza_config_error(tmp_path):
 
     with pytest.raises(config.ConfigError, match="Fuente 'abc'"):
         config.load_config(config_dir, AI_KEY)
+
+
+def test_fuente_solo_con_feed_json_es_valida(tmp_path):
+    sources = (
+        "sources:\n"
+        "  - {id: efe, name: EFE, category: general, home_url: \"https://efe.com\","
+        " rss_urls: [], wp_json_urls: [\"https://efe.com/wp-json/wp/v2/posts\"],"
+        " scrape_home: false}\n"
+    )
+    config_dir = _write_config(tmp_path, sources=sources)
+
+    cfg = config.load_config(config_dir, AI_KEY)
+
+    assert cfg.sources[0].wp_json_urls == ("https://efe.com/wp-json/wp/v2/posts",)
 
 
 # Criterio 6

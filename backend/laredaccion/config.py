@@ -151,7 +151,24 @@ class ClusterParams:
     same_threshold: float = 0.85
     doubt_threshold: float = 0.55
     window_hours: int = 48
-    merge_threshold: float = 0.75
+    merge_threshold: float = 0.66
+
+
+@dataclass(frozen=True)
+class RedaccionParams:
+    """Ajustes de la redacción propia para historias de portada."""
+
+    activada: bool = True
+    portada_top: int = 40
+    max_fuentes: int = 5
+    min_fuentes: int = 1
+    max_chars_fuente: int = 8000
+    max_chars_total: int = 30000
+    max_por_ciclo: int = 3
+    min_intervalo_min: int = 60
+    regen_crecimiento: float = 0.3
+    max_tokens: int = 4000
+    verificar: bool = False
 
 
 @dataclass(frozen=True)
@@ -264,6 +281,7 @@ class Settings:
     half_lives_h: dict[str, float] = field(default_factory=_default_half_lives)
     cluster: ClusterParams = ClusterParams()
     interest: InterestParams = InterestParams()
+    redaccion: RedaccionParams = RedaccionParams()
     views: ViewParams = ViewParams()
     fetch: FetchSettings = FetchSettings()
     proxy: ProxySettings = ProxySettings()
@@ -492,11 +510,12 @@ def _load_sources(path: Path) -> tuple[SourceDef, ...]:
             )
 
         rss_urls = tuple(entry.get("rss_urls") or ())
+        wp_json_urls = tuple(entry.get("wp_json_urls") or ())
         scrape_home = bool(entry.get("scrape_home", False))
-        if not rss_urls and not scrape_home:
+        if not rss_urls and not wp_json_urls and not scrape_home:
             raise ConfigError(
                 f"Fuente '{source_id}' sin vía de lectura: "
-                "añade rss_urls o scrape_home: true"
+                "añade rss_urls, wp_json_urls o scrape_home: true"
             )
 
         sources.append(
@@ -508,6 +527,7 @@ def _load_sources(path: Path) -> tuple[SourceDef, ...]:
                 rss_urls=rss_urls,
                 scrape_home=scrape_home,
                 selector=entry.get("selector"),
+                wp_json_urls=wp_json_urls,
             )
         )
     return tuple(sources)
@@ -562,7 +582,10 @@ def _build_settings(data: Mapping[str, Any]) -> Settings:
         changes["weights"] = _merge_weights(base.weights, data["weights"])
     if "half_lives_h" in data:
         changes["half_lives_h"] = dict(data["half_lives_h"])
-    for key in ("cluster", "interest", "views", "fetch", "proxy", "monitor"):
+    for key in (
+        "cluster", "interest", "redaccion", "views", "fetch", "proxy",
+        "monitor",
+    ):
         if key in data:
             changes[key] = _merge_dataclass(getattr(base, key), data[key], key)
 
@@ -738,6 +761,32 @@ def _validate_settings(settings: Settings) -> None:
 
     _validate_dataclass_types(settings.cluster, "cluster")
     _validate_dataclass_types(settings.interest, "interest")
+    _validate_dataclass_types(settings.redaccion, "redaccion")
+    redaccion = settings.redaccion
+    if not isinstance(redaccion.activada, bool) or not isinstance(
+        redaccion.verificar, bool
+    ):
+        raise ConfigError(
+            "redaccion.activada y redaccion.verificar deben ser booleanos"
+        )
+    if not 1 <= redaccion.portada_top <= 100:
+        raise ConfigError("redaccion.portada_top debe estar entre 1 y 100")
+    if not 1 <= redaccion.max_fuentes <= 20:
+        raise ConfigError("redaccion.max_fuentes debe estar entre 1 y 20")
+    if not 1 <= redaccion.min_fuentes <= redaccion.max_fuentes:
+        raise ConfigError("redaccion.min_fuentes debe estar entre 1 y max_fuentes")
+    if redaccion.max_chars_fuente < 1000:
+        raise ConfigError("redaccion.max_chars_fuente debe ser >= 1000")
+    if redaccion.max_chars_total < redaccion.max_chars_fuente:
+        raise ConfigError("redaccion.max_chars_total debe ser >= max_chars_fuente")
+    if not 0 <= redaccion.max_por_ciclo <= 100:
+        raise ConfigError("redaccion.max_por_ciclo debe estar entre 0 y 100")
+    if redaccion.min_intervalo_min < 0:
+        raise ConfigError("redaccion.min_intervalo_min no puede ser negativo")
+    if redaccion.regen_crecimiento < 0:
+        raise ConfigError("redaccion.regen_crecimiento no puede ser negativo")
+    if redaccion.max_tokens < 256:
+        raise ConfigError("redaccion.max_tokens debe ser >= 256")
     _validate_dataclass_types(settings.views, "views")
     _validate_dataclass_types(settings.fetch, "fetch")
     _validate_dataclass_types(settings.proxy, "proxy")

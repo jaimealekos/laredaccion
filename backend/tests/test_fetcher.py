@@ -1,5 +1,6 @@
 """Pruebas del módulo de descarga y normalización de titulares."""
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -962,3 +963,58 @@ def test_merge_items_conserva_titular_y_origen_de_portada():
     assert merged[0].title == "Titular de portada"
     assert merged[0].origin == "home"
     assert merged[0].summary == "Resumen RSS"
+
+
+def test_parse_wp_posts_normaliza_titulo_resumen_fecha_y_seccion():
+    raw = json.dumps(
+        [
+            {
+                "link": "https://efe.com/economia/2026-12-16/noticia?utm_source=x#frag",
+                "date_gmt": "2026-12-16T10:30:00",
+                "title": {"rendered": "Titular <b>con</b> &amp; etiquetas"},
+                "excerpt": {"rendered": "<p>Resumen <b>de prueba</b></p>"},
+            },
+            {"link": "", "title": {"rendered": "Sin enlace"}},
+        ]
+    ).encode("utf-8")
+
+    items = fetcher.parse_wp_posts(raw, "efe")
+
+    assert len(items) == 1
+    item = items[0]
+    assert item.source_id == "efe"
+    assert item.title == "Titular con & etiquetas"
+    assert item.summary == "Resumen de prueba"
+    assert item.url == "https://efe.com/economia/2026-12-16/noticia"
+    assert item.section == "economia"
+    assert item.published_at == datetime(2026, 12, 16, 10, 30, tzinfo=timezone.utc)
+    assert item.origin == "wp_json"
+
+
+def test_fetch_source_lee_el_feed_json_de_wordpress():
+    payload = json.dumps(
+        [
+            {
+                "link": "https://efe.com/mundo/2026-12-16/noticia",
+                "date_gmt": "2026-12-16T10:30:00",
+                "title": {"rendered": "Titular de EFE"},
+                "excerpt": {"rendered": "<p>Entradilla</p>"},
+            }
+        ]
+    ).encode("utf-8")
+
+    def handler(request):
+        if request.url.path == "/wp-json/wp/v2/posts":
+            return httpx.Response(200, content=payload)
+        return httpx.Response(404)
+
+    source = _source(
+        rss_urls=(),
+        wp_json_urls=("https://example.test/wp-json/wp/v2/posts",),
+        scrape_home=False,
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        outcome = fetcher.fetch_source(source, client, 15)
+
+    assert outcome.ok is True
+    assert [item.title for item in outcome.items] == ["Titular de EFE"]

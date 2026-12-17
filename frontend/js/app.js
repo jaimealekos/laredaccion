@@ -47,12 +47,14 @@ import {
 import { digestDayLabel, digestSections } from "./digest.js";
 import {
   displayHref,
+  displayStandfirst,
   displayTitle,
   generatedTitle,
-  headlineUsageRows,
   publicationOrder,
   showsTitleChanged,
+  storyRedaction,
 } from "./headlines.js";
+import { functionUsageByDay, functionUsageSummary } from "./usage.js";
 import {
   aiKindLabel,
   correctToggleText,
@@ -129,6 +131,7 @@ import {
   planImageRelocation,
   storyImages,
 } from "./layout.js";
+import { createReadTracker } from "./readstate.js";
 import { createTracker } from "./tracker.js";
 
 const KINDS_WITH_KICKER = new Set(["ultima_hora", "opinion", "analisis", "entrevista"]);
@@ -171,6 +174,7 @@ const tracker = createTracker({
     ? (events) => (state.user ? api.beaconEvents(events) : true)
     : null,
 });
+const readTracker = createReadTracker();
 
 const main = document.getElementById("main");
 const layout = document.getElementById("layout");
@@ -905,15 +909,16 @@ function otherHeadlines(story) {
     .join("")}</ul>`;
 }
 
-function renderOpening(story, nowMs = Date.now()) {
+function renderOpening(story, nowMs = Date.now(), { highlightNew = false } = {}) {
   const lead = story.lead;
   const images = storyImages(story);
   const image = images[0] ?? null;
-  return `<article class="opening${image ? " has-image" : ""}" data-article="${lead.id}">
+  const isNew = highlightNew && !readTracker.isRead(story.id);
+  return `<article class="opening${image ? " has-image" : ""}${isNew ? " is-new" : ""}" data-article="${lead.id}" data-story="${story.id}">
     <div class="opening-text">
       ${kicker(lead)}
       ${storyTitle(story, "opening-title")}
-      ${story.summary || lead.summary ? `<p class="opening-summary">${esc(story.summary || lead.summary)}</p>` : ""}
+      ${displayStandfirst(story) ? `<p class="opening-summary">${esc(displayStandfirst(story))}</p>` : ""}
       ${metaRow(story, lead, nowMs)}
     </div>
     ${openingImage(image, lead.url, images.slice(1))}
@@ -928,30 +933,31 @@ function cardImage(image, url, fallbacks) {
   </a>`;
 }
 
-function renderCard(story, nowMs = Date.now()) {
+function renderCard(story, nowMs = Date.now(), { highlightNew = false } = {}) {
   const lead = story.lead;
   const images = storyImages(story);
-  return `<article class="card" data-article="${lead.id}">
+  const isNew = highlightNew && !readTracker.isRead(story.id);
+  return `<article class="card${isNew ? " is-new" : ""}" data-article="${lead.id}" data-story="${story.id}">
     ${cardImage(images[0] ?? null, lead.url, images.slice(1))}
     ${kicker(lead)}
     ${storyTitle(story, "card-title")}
-    ${story.summary || lead.summary ? `<p class="card-summary">${esc(story.summary || lead.summary)}</p>` : ""}
+    ${displayStandfirst(story) ? `<p class="card-summary">${esc(displayStandfirst(story))}</p>` : ""}
     ${metaRow(story, lead, nowMs)}
   </article>`;
 }
 
-function renderCell(cell, nowMs = Date.now()) {
+function renderCell(cell, nowMs = Date.now(), options = {}) {
   if (cell.kind === "stack") {
     return `<div class="card-stack">${cell.stories
-      .map((story) => renderCard(story, nowMs))
+      .map((story) => renderCard(story, nowMs, options))
       .join("")}</div>`;
   }
-  return renderCard(cell.story, nowMs);
+  return renderCard(cell.story, nowMs, options);
 }
 
-function renderCells(stories, nowMs = Date.now()) {
+function renderCells(stories, nowMs = Date.now(), options = {}) {
   return packStories(stories)
-    .map((cell) => renderCell(cell, nowMs))
+    .map((cell) => renderCell(cell, nowMs, options))
     .join("");
 }
 
@@ -1064,7 +1070,7 @@ async function loadMore() {
     const area = document.getElementById("load-area");
     const existingCards = feedElement.querySelectorAll(".card").length;
     rememberStories(items);
-    const html = renderCells(items);
+    const html = renderCells(items, Date.now(), { highlightNew: true });
     area.insertAdjacentHTML("beforebegin", html);
     feed.offset += items.length;
     feed.done = items.length < feed.limit;
@@ -1072,6 +1078,7 @@ async function loadMore() {
     const cards = [...feedElement.querySelectorAll(".card")];
     for (const card of cards.slice(existingCards)) {
       tracker.observe(card, Number(card.dataset.article));
+      readTracker.observe(card);
     }
     cards[existingCards]?.querySelector(".card-title a")?.focus();
   } catch (error) {
@@ -1117,10 +1124,14 @@ async function renderFeed(key, token) {
       return;
     }
     rememberStories(items);
-    feedElement.innerHTML = `${renderOpening(items[0])}${renderCells(
-      items.slice(1),
-    )}<div id="load-area">${feedFooter(state.feed)}</div>`;
+    const nowMs = Date.now();
+    feedElement.innerHTML = `${renderOpening(items[0], nowMs, {
+      highlightNew: true,
+    })}${renderCells(items.slice(1), nowMs, {
+      highlightNew: true,
+    })}<div id="load-area">${feedFooter(state.feed)}</div>`;
     observeStories(feedElement);
+    readTracker.observe(feedElement);
   } catch (error) {
     cancelSkeleton();
     if (!isCurrent(token)) return;
@@ -1226,6 +1237,14 @@ function titleHistory(article) {
   </div>`;
 }
 
+function redactionSources(redaction) {
+  const sources = redaction?.sources;
+  if (!Array.isArray(sources)) return [];
+  return sources.filter(
+    (source) => source && typeof source.name === "string" && source.name.trim(),
+  );
+}
+
 function renderDetail(story, token) {
   if (!isCurrent(token)) return;
   const lead = story.lead;
@@ -1235,6 +1254,7 @@ function renderDetail(story, token) {
   const media = `${story.n_sources} medios`;
   const first = relativeTime(story.first_seen, Date.now());
   const updated = relativeTime(story.updated_at, Date.now());
+  const redaction = storyRedaction(story);
   setDocumentTitle(displayTitle(story));
   main.innerHTML = `<div class="wrap"><div class="detail">
     <a class="text-link back" href="#/v/general" id="back-link">← Volver</a>
@@ -1250,6 +1270,23 @@ function renderDetail(story, token) {
         : ""
     }</p>
     ${image ? `<img class="detail-image" src="${esc(image)}" alt=""${fallbackAttributes(images.slice(1))}>` : ""}
+    ${
+      redaction
+        ? `<p class="detail-standfirst">${esc(redaction.standfirst)}</p>
+           <div class="redaccion-body">${redaction.paragraphs
+             .map((paragraph) => `<p>${esc(paragraph)}</p>`)
+             .join("")}</div>
+           ${
+             redactionSources(redaction).length
+               ? `<p class="redaccion-sources"><span class="redaccion-sources-label">Fuentes:</span> ${redactionSources(
+                   redaction,
+                 )
+                   .map((source) => esc(source.name))
+                   .join(", ")}</p>`
+               : ""
+           }`
+        : ""
+    }
     ${explanationRows(story)}
     ${coverageSection(story)}
     <h2>Titulares por medio (${articles.length})</h2>
@@ -4318,18 +4355,72 @@ function bucketTable(title, buckets, keyLabel) {
     </table>`;
 }
 
-function headlineUsageTable(monthKindsByDay) {
-  const { rows, total } = headlineUsageRows(monthKindsByDay);
-  const title = "Titulares generados por día";
+function functionUsageTable(usage) {
+  const { rows, total } = functionUsageSummary(
+    usage.by_kind_today,
+    usage.by_kind,
+  );
+  const title = "Consumo por función";
   if (rows.length === 0) {
-    return `<h3>${title}</h3><p class="meta">Sin titulares generados este mes.</p>`;
+    return `<h3>${esc(title)}</h3><p class="meta">Sin consumo de IA este mes.</p>`;
   }
-  return `<h3>${title}</h3>
+  return `<h3>${esc(title)}</h3>
+    <table class="status-table">
+      <thead><tr>
+        <th scope="col">Función</th>
+        <th scope="col" class="numeric">Hoy llamadas</th>
+        <th scope="col" class="numeric">Hoy tokens</th>
+        <th scope="col" class="numeric">Hoy coste</th>
+        <th scope="col" class="numeric">Mes llamadas</th>
+        <th scope="col" class="numeric">Mes tokens entrada</th>
+        <th scope="col" class="numeric">Mes tokens salida</th>
+        <th scope="col" class="numeric">Mes coste</th>
+        <th scope="col" class="numeric">% del mes</th>
+      </tr></thead>
+      <tbody>${rows
+        .map(
+          (row) => `<tr>
+            <td data-label="Función">${esc(aiKindLabel(row.key))}</td>
+            <td data-label="Hoy llamadas" class="numeric">${esc(formatNumber(row.callsToday, 0))}</td>
+            <td data-label="Hoy tokens" class="numeric">${esc(formatNumber(row.tokensToday, 0))}</td>
+            <td data-label="Hoy coste" class="numeric">${money(row.usdToday)}</td>
+            <td data-label="Mes llamadas" class="numeric">${esc(formatNumber(row.callsMonth, 0))}</td>
+            <td data-label="Mes tokens entrada" class="numeric">${esc(formatNumber(row.promptTokensMonth, 0))}</td>
+            <td data-label="Mes tokens salida" class="numeric">${esc(formatNumber(row.completionTokensMonth, 0))}</td>
+            <td data-label="Mes coste" class="numeric">${money(row.usdMonth)}</td>
+            <td data-label="% del mes" class="numeric">${esc(formatNumber(row.percentMonth, 1))} %</td>
+          </tr>`,
+        )
+        .join("")}</tbody>
+      <tfoot><tr>
+        <th scope="row">Total</th>
+        <td class="numeric">${esc(formatNumber(total.callsToday, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.tokensToday, 0))}</td>
+        <td class="numeric">${money(total.usdToday)}</td>
+        <td class="numeric">${esc(formatNumber(total.callsMonth, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.promptTokensMonth, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.completionTokensMonth, 0))}</td>
+        <td class="numeric">${money(total.usdMonth)}</td>
+        <td class="numeric">${esc(formatNumber(total.percentMonth, 1))} %</td>
+      </tr></tfoot>
+    </table>`;
+}
+
+function functionDailyUsageTable(monthKindsByDay) {
+  const { rows, total } = functionUsageByDay(monthKindsByDay);
+  const title = "Consumo por función y día";
+  if (rows.length === 0) {
+    return `<h3>${esc(title)}</h3><p class="meta">Sin consumo de IA este mes.</p>`;
+  }
+  return `<h3>${esc(title)}</h3>
     <table class="status-table">
       <thead><tr>
         <th scope="col">Día</th>
+        <th scope="col">Función</th>
         <th scope="col" class="numeric">Llamadas</th>
-        <th scope="col" class="numeric">Tokens</th>
+        <th scope="col" class="numeric">Tokens entrada</th>
+        <th scope="col" class="numeric">Tokens salida</th>
+        <th scope="col" class="numeric">Tokens totales</th>
         <th scope="col" class="numeric">Coste</th>
         <th scope="col" class="numeric">% del gasto del día</th>
       </tr></thead>
@@ -4337,19 +4428,24 @@ function headlineUsageTable(monthKindsByDay) {
         .map(
           (row) => `<tr>
             <td data-label="Día">${esc(bucketDateLabel(row.day, "day"))}</td>
+            <td data-label="Función">${esc(aiKindLabel(row.key))}</td>
             <td data-label="Llamadas" class="numeric">${esc(formatNumber(row.calls, 0))}</td>
-            <td data-label="Tokens" class="numeric">${esc(formatNumber(row.tokens, 0))}</td>
+            <td data-label="Tokens entrada" class="numeric">${esc(formatNumber(row.promptTokens, 0))}</td>
+            <td data-label="Tokens salida" class="numeric">${esc(formatNumber(row.completionTokens, 0))}</td>
+            <td data-label="Tokens totales" class="numeric">${esc(formatNumber(row.tokens, 0))}</td>
             <td data-label="Coste" class="numeric">${money(row.usd)}</td>
-            <td data-label="% del gasto del día" class="numeric">${esc(formatNumber(row.percent, 1))} %</td>
+            <td data-label="% del gasto del día" class="numeric">${esc(formatNumber(row.percentDay, 1))} %</td>
           </tr>`,
         )
         .join("")}</tbody>
       <tfoot><tr>
-        <th scope="row">Total del mes</th>
+        <th scope="row" colspan="2">Total del mes</th>
         <td class="numeric">${esc(formatNumber(total.calls, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.promptTokens, 0))}</td>
+        <td class="numeric">${esc(formatNumber(total.completionTokens, 0))}</td>
         <td class="numeric">${esc(formatNumber(total.tokens, 0))}</td>
         <td class="numeric">${money(total.usd)}</td>
-        <td class="numeric">${esc(formatNumber(total.percent, 1))} %</td>
+        <td class="numeric">${esc(formatNumber(total.usd > 0 ? 100 : 0, 1))} %</td>
       </tr></tfoot>
     </table>`;
 }
@@ -4393,8 +4489,8 @@ async function renderUsage(token) {
           ${chartSection("Este mes", usage.month, "day", futureKeys)}
           ${chartSection("Últimos 12 meses", usage.year, "month")}
         </div>
-        ${bucketTable("Este mes por tipo", usage.by_kind, "Tipo")}
-        ${headlineUsageTable(usage.month_kinds_by_day)}
+        ${functionUsageTable(usage)}
+        ${functionDailyUsageTable(usage.month_kinds_by_day)}
         ${bucketTable("Este mes por modelo", usage.by_model, "Modelo")}
         ${bucketTable("Este mes por proveedor", usage.by_provider, "Proveedor")}
       </div>`;
@@ -6053,6 +6149,7 @@ async function route() {
   state.monitorTimer = null;
   state.feed = null;
   unobserveStories(main);
+  readTracker.clear();
   main.focus();
   window.scrollTo({ top: 0 });
   if (document.body.classList.contains("search-open")) {

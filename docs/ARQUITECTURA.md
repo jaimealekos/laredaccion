@@ -14,8 +14,9 @@ administrador que invita a las demás por correo; cada cuenta tiene su perfil, s
 sus ajustes de lectura; sin cuenta se ve la web con perfil equilibrado y sin poder cambiar nada.
 
 
-No hace: descargar el texto completo de los artículos; registro abierto de cuentas; notificaciones; app móvil;
-botones de me gusta / no me gusta (decisión de diseño: aprendizaje solo implícito).
+No hace: descargar el texto completo de todos los artículos (solo lo extrae bajo demanda para las
+historias candidatas de portada); registro abierto de cuentas; notificaciones; app móvil; botones de
+me gusta / no me gusta (decisión de diseño: aprendizaje solo implícito).
 
 ## Separación frontend / backend
 - `backend/`: Python 3.12, FastAPI, SQLite. Expone **solo** la API REST JSON de `docs/API.md`
@@ -42,6 +43,8 @@ La columna «Contrato» apunta a los documentos de diseño internos (`docs/modul
 | `views` | Vistas personalizadas: crearlas y decidir qué artículos encajan (embedding + confirmación con la IA) | normal | models, storage, userdata, ai_client | docs/modulos/views.md |
 | `ranker` | Puntúa y ordena historias (interés + importancia editorial + frescura) y monta el feed de cada vista | normal | models, storage, userdata, interest | docs/modulos/ranker.md |
 | `digest` | Genera el resumen diario con la IA a partir de las historias mejor puntuadas | trivial | models, userdata, ai_client, ranker | docs/modulos/digest.md |
+| `estilete` | Núcleo de Auténtico Estilete integrado: extracción de artículos, prompts de redacción y fidelidad | complejo | — | docs/modulos/redaccion-autentico-estilete.md |
+| `redaccion` | Redacta titular, entradilla y cuerpo de las historias del top 40 de Portada fusionando fuentes y cachea el resultado | normal | models, storage, ai_client, ranker, estilete | docs/modulos/redaccion-autentico-estilete.md |
 | `pipeline` | Ciclo en segundo plano: recoger fuentes vencidas → etiquetar → agrupar → vistas → perfil → resumen → purga | normal | todos los anteriores | docs/modulos/pipeline.md |
 | `accounts` | Cuentas, contraseñas (scrypt), sesiones e invitaciones | normal | models, storage | docs/modulos/ampliacion-2026-12-03.md (A1) |
 | `mailer` | Envía por SMTP el correo de invitación; sin configuración, no envía y lo dice | trivial | — | docs/modulos/ampliacion-2026-12-03.md (A2) |
@@ -100,6 +103,11 @@ Sin dependencias circulares.
 | api | views | `create_view(conn, ai: AIClient, name: str, description: str, params: ViewParams, since: datetime) -> View` |
 | api | digest | `generate_digest(...)` |
 | api | config | `apply_overrides`, `settings_to_dict(settings: Settings) -> dict` |
+| redaccion | ranker | `build_feed(conn, settings, view_key, now, limit, offset, …) -> list[RankedStory]` |
+| redaccion | storage | `story_redactions`, `story_redaction`, `save_story_redaction`, `mark_story_redaction_failed`, `article_text`, `article_texts`, `save_article_text`, `mark_article_text_error` (detalle en docs/modulos/redaccion-autentico-estilete.md) |
+| redaccion | ai_client | `chat_json("redaccion", system, user, max_tokens=…)` |
+| pipeline | redaccion | `process_pending(conn, ai, settings, now, fetch_html=…) -> RedaccionStats` |
+| api, archive | storage | `story_redactions(conn, story_ids)` para añadir la redacción al JSON y a las fotos |
 
 ## Integración
 Punto de entrada: `python -m laredaccion.main` (dentro de `backend/`): carga configuración, abre
@@ -139,7 +147,7 @@ Detalle de historia (titulares lado a lado), Búsqueda, Resumen del día, Ajuste
 cadencia, pesos, periódicos, vistas), Estado (fuentes, consumo IA).
 
 ## Decisiones de diseño
-- Código síncrono (httpx síncrono, hilo de fondo para el ciclo) — más simple de escribir y probar que asyncio; el volumen (21 fuentes cada 30 min) no lo necesita.
+- Código síncrono (httpx síncrono, hilo de fondo para el ciclo) — más simple de escribir y probar que asyncio; el volumen (23 fuentes de serie cada 30 min) no lo necesita.
 - La IA etiqueta y agrupa una vez por artículo; el orden lo da una fórmula explicable — patrón de feeds.fun/Dibao; evita llamar a la IA por cada vista de página.
 - DeepSeek con `thinking: {"type": "disabled"}` — medido 26/11: 40 titulares en 9 s y 0,00126 $ de cuota, frente a 44 s y 0,0054 $ con razonamiento, mismo resultado útil.
 - Embeddings de 1024 dimensiones (`dimensions: 1024`) — medido: misma latencia que 4096 y 4 veces menos espacio.

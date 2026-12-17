@@ -245,7 +245,7 @@ def test_error_de_ia_separa_el_dudoso_sin_propagar(conn):
         conn,
         [
             ("uno", _unit(1.0, 0.0), "Uno"),
-            ("dos", _unit(0.7, np.sqrt(1 - 0.7**2)), "Dos"),
+            ("dos", _unit(0.6, np.sqrt(1 - 0.6**2)), "Dos"),
         ],
     )
     fake = FakeAI([AIError("caída simulada")])
@@ -327,13 +327,13 @@ def test_los_dudosos_se_preguntan_en_lotes_de_treinta(conn):
 
 
 def _three_dimensional_pair():
-    """Dos vectores con coseno 0,65 con H y 0,9 entre ellos."""
+    """Dos vectores con coseno 0,62 con H y 0,9 entre ellos."""
     h = _unit(1.0, 0.0, 0.0)
-    perpendicular = np.sqrt(1 - 0.65**2)
-    a = _unit(0.65, perpendicular, 0.0)
-    cos_phi = (0.9 - 0.65**2) / perpendicular**2
+    perpendicular = np.sqrt(1 - 0.62**2)
+    a = _unit(0.62, perpendicular, 0.0)
+    cos_phi = (0.9 - 0.62**2) / perpendicular**2
     b = _unit(
-        0.65,
+        0.62,
         perpendicular * cos_phi,
         perpendicular * np.sqrt(1 - cos_phi**2),
     )
@@ -406,7 +406,7 @@ def test_merge_duplicates_fusiona_con_confirmacion(conn):
         new_stories=0, joined=0, asked_ai=1, merged=1
     )
     assert len(fake.calls) == 1
-    assert fake.calls[0]["kind"] == "cluster"
+    assert fake.calls[0]["kind"] == "merge"
     assert "Historia A: Historia A | Historia B: Historia B" in (
         fake.calls[0]["user"]
     )
@@ -457,11 +457,11 @@ def test_merge_duplicates_rechazado_no_se_vuelve_a_preguntar(conn):
 def test_merge_duplicates_no_pregunta_por_debajo_del_umbral(conn):
     _create_story(conn, "a", _unit(1.0, 0.0), "Historia A")
     _create_story(
-        conn, "b", _unit(0.7, np.sqrt(1 - 0.7**2)), "Historia B"
+        conn, "b", _unit(0.6, np.sqrt(1 - 0.6**2)), "Historia B"
     )
     fake = FakeAI()
 
-    assert ClusterParams().merge_threshold == 0.75
+    assert ClusterParams().merge_threshold == 0.66
     assert clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW) == 0
     assert fake.calls == []
 
@@ -535,7 +535,7 @@ def test_el_dudoso_se_pregunta_con_varios_titulares_de_la_historia(conn):
     storage.assign_story(conn, extra.id, story_id)
     _insert(
         conn,
-        [("dos", _unit(0.7, np.sqrt(1 - 0.7**2)), "Dos")],
+        [("dos", _unit(0.6, np.sqrt(1 - 0.6**2)), "Dos")],
         now=NOW + timedelta(minutes=10),
     )
     fake = FakeAI([{"same": []}])
@@ -601,3 +601,171 @@ def test_merge_duplicates_salta_una_historia_borrada_entre_medias(conn, monkeypa
 
     monkeypatch.setattr(storage, "merge_stories", borrada)
     assert clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW) == 0
+
+def test_merge_duplicates_umbral_mas_bajo_pregunta_a_0_665(conn):
+    keep_id, _ = _create_story(conn, "a", _unit(1.0, 0.0), "Historia A")
+    drop_id, _ = _create_story(
+        conn, "b", _unit(0.665, np.sqrt(1 - 0.665**2)), "Historia B"
+    )
+    fake = FakeAI([{"same": [0]}])
+
+    assert clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW) == 1
+    assert len(fake.calls) == 1
+    assert "mismo anuncio" in fake.calls[0]["system"]
+    assert "rueda de prensa" in fake.calls[0]["system"]
+    assert _story_count(conn) == 1
+
+
+def test_merge_duplicates_reconsidera_un_rechazo_si_la_historia_cambia(conn):
+    first, _ = _create_story(
+        conn, "a", _unit(1.0, 0.0), "Historia A", now=NOW - timedelta(hours=1)
+    )
+    second, _ = _create_story(
+        conn, "b", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B", now=NOW
+    )
+    rejected = FakeAI([{"same": []}])
+    assert (
+        clusterer.merge_duplicates(conn, rejected, ClusterParams(), NOW) == 0
+    )
+    assert storage.merge_rejections(conn) == {(first, second)}
+
+    later = NOW + timedelta(minutes=10)
+    extra_a = _insert(
+        conn,
+        [("a2", _unit(1.0, 0.0), "Historia A bis")],
+        now=later,
+    )[0]
+    extra_b = _insert(
+        conn,
+        [("b2", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B bis")],
+        now=later,
+    )[0]
+    storage.assign_story(conn, extra_a.id, first)
+    storage.assign_story(conn, extra_b.id, second)
+    accepted = FakeAI([{"same": [0]}])
+
+    stats = clusterer.cluster_pending(
+        conn, accepted, ClusterParams(), later
+    )
+
+    assert stats == models.ClusterStats(
+        new_stories=0, joined=0, asked_ai=1, merged=1
+    )
+    assert len(accepted.calls) == 1
+    assert _story_count(conn) == 1
+
+
+def test_rechazo_renovado_no_se_repite_hasta_que_cambie_la_historia(conn):
+    first, _ = _create_story(
+        conn, "a", _unit(1.0, 0.0), "Historia A", now=NOW - timedelta(hours=1)
+    )
+    second, _ = _create_story(
+        conn, "b", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B", now=NOW
+    )
+    rejected = FakeAI([{"same": []}])
+    clusterer.merge_duplicates(conn, rejected, ClusterParams(), NOW)
+
+    later = NOW + timedelta(minutes=10)
+    extra_a = _insert(
+        conn,
+        [("a2", _unit(1.0, 0.0), "Historia A bis")],
+        now=later,
+    )[0]
+    extra_b = _insert(
+        conn,
+        [("b2", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B bis")],
+        now=later,
+    )[0]
+    storage.assign_story(conn, extra_a.id, first)
+    storage.assign_story(conn, extra_b.id, second)
+    again = FakeAI([{"same": []}])
+    first_stats = clusterer.cluster_pending(
+        conn, again, ClusterParams(), later
+    )
+    assert first_stats.asked_ai == 1
+    assert storage.merge_rejection_times(conn)[(first, second)] == later
+
+    untouched = FakeAI()
+    second_stats = clusterer.cluster_pending(
+        conn, untouched, ClusterParams(), later + timedelta(minutes=1)
+    )
+    assert second_stats == models.ClusterStats(
+        new_stories=0, joined=0, asked_ai=0, merged=0
+    )
+    assert untouched.calls == []
+
+
+def test_merge_duplicates_une_componentes_transitivos(conn):
+    first, _ = _create_story(conn, "a", _unit(1.0, 0.0), "Historia A")
+    second, _ = _create_story(
+        conn,
+        "b",
+        _unit(np.cos(np.radians(20)), np.sin(np.radians(20))),
+        "Historia B",
+    )
+    third, _ = _create_story(
+        conn,
+        "c",
+        _unit(np.cos(np.radians(40)), np.sin(np.radians(40))),
+        "Historia C",
+    )
+    fake = FakeAI([{"same": [0, 1]}])
+
+    merged = clusterer.merge_duplicates(conn, fake, ClusterParams(), NOW)
+
+    assert merged == 2
+    assert _story_count(conn) == 1
+    assert storage.merge_rejections(conn) == set()
+    assert {
+        row["story_id"]
+        for row in conn.execute("SELECT story_id FROM articles")
+    } == {first}
+
+
+def test_merge_duplicates_en_ciclo_ignora_historias_no_actualizadas(conn):
+    old = NOW - timedelta(hours=2)
+    _create_story(conn, "a", _unit(1.0, 0.0), "Historia A", now=old)
+    _create_story(
+        conn,
+        "b",
+        _unit(0.95, np.sqrt(1 - 0.95**2)),
+        "Historia B",
+        now=old,
+    )
+    fake = FakeAI()
+
+    stats = clusterer.cluster_pending(conn, fake, ClusterParams(), NOW)
+
+    assert stats == models.ClusterStats(
+        new_stories=0, joined=0, asked_ai=0, merged=0
+    )
+    assert fake.calls == []
+
+def test_rechazo_no_caduca_si_solo_cambia_una_historia(conn):
+    first, _ = _create_story(
+        conn, "a", _unit(1.0, 0.0), "Historia A", now=NOW - timedelta(hours=1)
+    )
+    second, _ = _create_story(
+        conn, "b", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B", now=NOW
+    )
+    rejected = FakeAI([{"same": []}])
+    clusterer.merge_duplicates(conn, rejected, ClusterParams(), NOW)
+
+    later = NOW + timedelta(minutes=10)
+    extra = _insert(
+        conn,
+        [("b2", _unit(0.9, np.sqrt(1 - 0.9**2)), "Historia B bis")],
+        now=later,
+    )[0]
+    storage.assign_story(conn, extra.id, second)
+    untouched = FakeAI()
+
+    stats = clusterer.cluster_pending(
+        conn, untouched, ClusterParams(), later
+    )
+    assert stats == models.ClusterStats(
+        new_stories=0, joined=0, asked_ai=0, merged=0
+    )
+    assert untouched.calls == []
+    assert storage.merge_rejection_times(conn)[(first, second)] == NOW
+

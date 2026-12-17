@@ -538,6 +538,9 @@ def ai_usage_report(
     projection = _usage_projection(
         conn, now_utc, month_start, month_start_utc, month_end_utc, spent
     )
+    day_start = _local_midnight(today)
+    day_end = _local_midnight(today + timedelta(days=1))
+    by_kind_today = _group_buckets(conn, "kind", day_start, day_end)
     month_kinds_by_day = _month_kinds_by_day(
         conn, month_days, month_start_utc, month_end_utc
     )
@@ -552,6 +555,7 @@ def ai_usage_report(
         by_provider=by_provider,
         projection=projection,
         month_kinds_by_day=month_kinds_by_day,
+        by_kind_today=by_kind_today,
     )
 
 

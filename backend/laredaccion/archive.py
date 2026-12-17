@@ -63,8 +63,13 @@ def take_due_snapshot(conn, settings: Settings, now: datetime) -> bool:
         source.id: source.ideology
         for source in storage.list_sources(conn, include_removed=True)
     }
+    redactions = storage.story_redactions(
+        conn, [item.bundle.id for item in ranked]
+    )
     stories = [
-        serialize.story(item, generic, settings, titles, ideologies)
+        serialize.story(
+            item, generic, settings, titles, ideologies, redactions
+        )
         for item in ranked
     ]
     storage.save_snapshot(conn, slot, now, stories)

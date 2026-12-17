@@ -123,12 +123,21 @@ def generate_titles(
         return 0
 
     since = now - timedelta(hours=settings.feed_window_hours)
-    candidates = [
+    raw_candidates = [
         candidate
         for candidate in storage.headline_candidates(
             conn, since, settings.headline_min_sources
         )
         if needs_title(candidate, now, settings)
+    ]
+    redactions = storage.story_redactions(
+        conn, [candidate.id for candidate in raw_candidates]
+    )
+    candidates = [
+        candidate
+        for candidate in raw_candidates
+        if redactions.get(candidate.id) is None
+        or redactions[candidate.id].state != "lista"
     ]
     candidates.sort(key=lambda item: (-item.n_sources, -item.id))
     candidates = candidates[: settings.headline_max_per_cycle]

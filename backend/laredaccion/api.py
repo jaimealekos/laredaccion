@@ -156,6 +156,7 @@ class _SourceCreate(BaseModel):
     category: str
     home_url: str
     rss_urls: list[str] = []
+    wp_json_urls: list[str] = []
     scrape_home: bool = False
     selector: str | None = None
     proxy_mode: str = "auto"
@@ -454,9 +455,14 @@ def create_app(
             ],
         )
         ideologies = _source_ideologies(conn)
+        redactions = storage.story_redactions(
+            conn, [item.bundle.id for item in ranked]
+        )
         return {
             "items": [
-                serialize.story(item, generic, settings, titles, ideologies)
+                serialize.story(
+                    item, generic, settings, titles, ideologies, redactions
+                )
                 for item in ranked
             ],
             "view": _view_for_key(conn, view, user),
@@ -1072,6 +1078,7 @@ def create_app(
             settings,
             titles,
             ideologies,
+            storage.story_redactions(conn, [ranked.bundle.id]),
         )
         category = "deportes" if ranker._is_sports(bundle) else "general"
         payload["coverage"] = serialize.coverage(
@@ -1845,9 +1852,16 @@ def create_app(
         rss_urls = tuple(url.strip() for url in body.rss_urls if url.strip())
         if not all(_is_http_url(url) for url in rss_urls):
             raise BadRequest("Cada RSS debe empezar por http:// o https://")
-        if not rss_urls and not body.scrape_home:
+        wp_json_urls = tuple(
+            url.strip() for url in body.wp_json_urls if url.strip()
+        )
+        if not all(_is_http_url(url) for url in wp_json_urls):
             raise BadRequest(
-                "Añade al menos un RSS o marca que se lea la portada"
+                "Cada feed JSON debe empezar por http:// o https://"
+            )
+        if not rss_urls and not wp_json_urls and not body.scrape_home:
+            raise BadRequest(
+                "Añade al menos un RSS, un feed JSON o marca que se lea la portada"
             )
         if body.proxy_mode not in proxy.PROXY_MODES:
             raise BadRequest(
@@ -1868,6 +1882,7 @@ def create_app(
             rss_urls=rss_urls,
             scrape_home=body.scrape_home,
             selector=selector,
+            wp_json_urls=wp_json_urls,
         )
         try:
             created = storage.add_source(conn, source)
@@ -2847,6 +2862,7 @@ def _source(
         "category": source.category,
         "home_url": source.home_url,
         "rss_urls": list(source.rss_urls),
+        "wp_json_urls": list(source.wp_json_urls),
         "scrape_home": source.scrape_home,
         "origin": source.origin,
         "enabled": source.enabled,
@@ -2890,6 +2906,9 @@ def _usage(report: models.UsageReport) -> dict:
         "week": [_usage_bucket(bucket) for bucket in report.week],
         "month": [_usage_bucket(bucket) for bucket in report.month],
         "year": [_usage_bucket(bucket) for bucket in report.year],
+        "by_kind_today": [
+            _usage_bucket(bucket) for bucket in report.by_kind_today
+        ],
         "by_kind": [_usage_bucket(bucket) for bucket in report.by_kind],
         "by_model": [_usage_bucket(bucket) for bucket in report.by_model],
         "by_provider": [

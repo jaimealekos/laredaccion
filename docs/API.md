@@ -39,8 +39,14 @@ Story = {
   "articles": [Article],           // todos, lead incluido, ordenados por posición
   "summary": str|null,             // entradilla completa de uno de los medios (no cortada con «[…]»)
   "generated_title": {"text": str, "generated_at": str}|null,  // titular reescrito por IA
+  "redaccion": {"headline": str, "standfirst": str, "paragraphs": [str],
+                "sources": [{"source_id": str, "name": str}],  // periódicos usados
+                "created_at": str, "updated_at": str}|null,    // redacción propia fusionando fuentes
   "cadence_min": int               // ciclo de recogida con el que se calculan las horas
 }
+// Si `redaccion` existe, su headline y standfirst son los visibles; title, summary y
+// generated_title quedan como respaldo. En la ficha se muestra el cuerpo redactado
+// y debajo se conservan los artículos y titulares de cada medio.
 // Cada Article trae "first_seen" y "source_first_seen"; la ficha ordena los medios
 // por esa hora (1.º, 2.º… hasta el último).
 Coverage = [{"ideology": str|null, "label": str,
@@ -48,7 +54,8 @@ Coverage = [{"ideology": str|null, "label": str,
              "absent": [{"source_id": str, "source_name": str}]}]
 View = {"key": str, "name": str, "description": str, "builtin": bool}
 Source = {"id": str, "name": str, "category": "general"|"deportes", "home_url": str,
-          "rss_urls": [str], "scrape_home": bool, "origin": "config"|"panel",
+          "rss_urls": [str], "wp_json_urls": [str], "scrape_home": bool,
+          "origin": "config"|"panel",
           "enabled": bool, "cadence_min": int|null,
           "ideology": str|null, "ideology_label": str,  // «Sin asignar» si null
           "in_feed": bool,              // solo con sesión
@@ -177,7 +184,8 @@ pasado el límite de N peticiones por hora».
 
 ```
 PublicStory = {
-  "id": int, "title": str,                  // titular generado si existe; si no, el del primer medio
+  "id": int, "title": str,                  // titular de la redacción, generado o del primer medio
+  "summary": str|null,                      // entradilla redactada si existe
   "generated": bool, "first_seen": str, "updated_at": str,
   "n_sources": int, "url": str,             // <PUBLIC_URL>/#/historia/<id>
   "articles": [{"source_id": str, "source_name": str, "title": str, "url": str, "first_seen": str}]
@@ -203,12 +211,12 @@ ApiClient = {"id": int, "name": str, "email": str, "purpose": str,
 - `GET /api/public/v1/stories?from=YYYY-MM-DD&to=YYYY-MM-DD&q=&limit=50&offset=0` → `{"items":
   [PublicStory]}`. `limit` 1..200. `from` por defecto ayer y `to` hoy, en días de Madrid, por
   `first_seen` de la historia. 400 si `from > to` o el rango pasa de 31 días. Solo grupos. `q`
-  busca palabras en el titular generado o en cualquier titular de la historia. Orden por
+  busca palabras en el titular de la redacción, en el generado o en cualquier titular de la historia. Orden por
   `first_seen` desc.
 - `GET /api/public/v1/rss?key=&q=` → RSS 2.0 (`application/rss+xml; charset=utf-8`) con las 50
   historias más recientes y el mismo filtro `q`. Cada `item` lleva `title`, `link`, `guid`
-  (`laredaccion-story-<id>`, `isPermaLink="false"`), `pubDate` y `description` con la lista de medios
-  y enlaces (HTML escapado).
+  (`laredaccion-story-<id>`, `isPermaLink="false"`), `pubDate` y `description` con la entradilla
+  redactada (si existe) y la lista de medios y enlaces (HTML escapado).
 
 ## Lectura
 - `GET /api/v1/views` → `{"items": [View]}`: primero las fijas
@@ -316,10 +324,12 @@ ApiClient = {"id": int, "name": str, "email": str, "purpose": str,
   por bloqueo o red y hay proxy activo, se repite por el proxy y la respuesta lleva
   `"needs_proxy": true`. Solo administrador.
 - `POST /api/v1/sources` cuerpo `{"id": str, "name": str, "category": "general"|"deportes",
-  "home_url": str, "rss_urls": [str], "scrape_home": bool, "proxy_mode"?: "direct"|"auto"|"always"}`
+  "home_url": str, "rss_urls": [str], "wp_json_urls"?: [str], "scrape_home": bool,
+  "proxy_mode"?: "direct"|"auto"|"always"}`
   → 201 `Source` con `origin: "panel"` y `enabled: true`; `proxy_mode` por defecto `auto`. Valida id
-  (`[a-z0-9_]+`), nombre no vacío, categoría, `home_url` http(s) y que haya al menos un RSS o
-  `scrape_home`. 409 si el id ya existe sin quitar. Se recoge en el siguiente ciclo.
+  (`[a-z0-9_]+`), nombre no vacío, categoría, `home_url`, `rss_urls` y `wp_json_urls` http(s) y que
+  haya al menos un RSS, un feed JSON de WordPress o `scrape_home`. 409 si el id ya existe sin quitar.
+  Se recoge en el siguiente ciclo.
 - `PATCH /api/v1/sources/<id>` cuerpo `{"enabled"?: bool, "cadence_min"?: int|null, "name"?: str,
   "category"?: "general"|"deportes", "proxy_mode"?: "direct"|"auto"|"always", "ideology"?: str|null}`
   (`null` o 0 = cadencia global; `ideology` `null` = sin asignar) → `Source`. 404. 400 si `cadence_min`
@@ -358,6 +368,7 @@ GET /api/v1/ai/usage → {
   "week":  [Bucket],   // 7 elementos: hoy y los 6 días anteriores, key "AAAA-MM-DD", del más antiguo al más reciente
   "month": [Bucket],   // un elemento por día del mes en curso (1..último), key "AAAA-MM-DD"; días futuros a cero
   "year":  [Bucket],   // 12 elementos: mes en curso y los 11 anteriores, key "AAAA-MM"
+  "by_kind_today": [Bucket],  // día en curso por tipo de llamada (key = kind), de mayor a menor usd
   "by_kind":  [Bucket],  // mes en curso por tipo de llamada (key = kind), de mayor a menor usd
   "by_model": [Bucket],  // mes en curso por modelo (key = model), de mayor a menor usd
   "by_provider": [Bucket],  // mes en curso por proveedor (key = provider), de mayor a menor usd
@@ -376,6 +387,12 @@ GET /api/v1/ai/usage → {
 }
 ```
 Sin uso en el mes (o `elapsed_days` < 1 hora): `since` según la regla, `remaining_usd` 0 y `projected_total_usd` = `spent_usd`.
+
+Cada llamada se registra con el `kind` de su función: `tag` (etiquetado), `embed` (vectores de artículos),
+`cluster` (agrupado), `merge` (fusión de duplicados), `titulares` (titulares generados), `view_match`
+(emparejamiento de vistas), `view_embed` (creación de vistas), `profile` (perfil de interés), `digest`
+(resumen diario), `redaccion` (redacción propia) y `redaccion_verificacion` (verificación de redacción).
+`view` es el histórico combinado anterior a la separación de vistas.
 
 ## Motor de IA
 Selección de proveedor y modelo y gestión de claves. Todo solo administrador. La API nunca devuelve

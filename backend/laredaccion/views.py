@@ -15,7 +15,8 @@ from . import models, userdata
 from .ai_client import AIClient, AIError
 from .config import ViewParams
 
-_ASK_KIND = "view"
+_ASK_KIND = "view_match"
+_EMBED_KIND = "view_embed"
 
 _SYSTEM_PROMPT = (
     "Eres un editor que clasifica titulares en una sección. Un titular encaja "
@@ -73,7 +74,8 @@ def create_view(
     """Crea la vista, calcula su embedding y empareja lo ya publicado."""
     effective_description = description if description.strip() else name
     embedding = ai.embed(
-        "view", [f"{models.QUERY_EMBED_INSTRUCTION}{name}. {effective_description}"]
+        _EMBED_KIND,
+        [f"{models.QUERY_EMBED_INSTRUCTION}{name}. {effective_description}"],
     )[0]
     view = userdata.create_view(
         conn, user_id, name, effective_description, embedding

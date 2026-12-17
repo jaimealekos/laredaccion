@@ -178,6 +178,11 @@ class AIClient:
             )
 
     @property
+    def chat_model(self) -> str:
+        """Modelo de chat vigente en la configuración del motor."""
+        return self._store.effective().chat_model
+
+    @property
     def ready(self) -> bool:
         """Si hay clave para el chat y para los embeddings elegidos."""
         return self.problem is None

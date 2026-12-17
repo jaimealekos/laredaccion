@@ -48,6 +48,42 @@ CREATE TABLE IF NOT EXISTS story_merge_rejections (
 );
 """
 
+# Tablas añadidas el 16/12/2026: textos completos extraídos y redacciones propias.
+_ARTICLE_TEXTS_DDL = """
+CREATE TABLE IF NOT EXISTS article_texts (
+  article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+  blocks_json TEXT NOT NULL,
+  text_hash TEXT NOT NULL,
+  method TEXT,
+  warnings_json TEXT NOT NULL,
+  extracted_at TEXT NOT NULL,
+  error TEXT,
+  headline TEXT,
+  standfirst TEXT
+);
+"""
+
+_STORY_REDACTIONS_DDL = """
+CREATE TABLE IF NOT EXISTS story_redactions (
+  story_id INTEGER PRIMARY KEY REFERENCES stories(id) ON DELETE CASCADE,
+  state TEXT NOT NULL,
+  headline TEXT,
+  standfirst TEXT,
+  paragraphs_json TEXT,
+  model TEXT,
+  prompt_hash TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  warnings_json TEXT NOT NULL,
+  created_at TEXT,
+  updated_at TEXT NOT NULL,
+  tried_at TEXT,
+  error TEXT,
+  source_count INTEGER NOT NULL DEFAULT 0,
+  lead_source_id TEXT NOT NULL DEFAULT '',
+  sources_json TEXT NOT NULL DEFAULT '[]'
+);
+"""
+
 # Tablas añadidas el 03/12/2026: cuentas, sesiones y datos por usuario. Van
 # aparte para crearlas también en bases existentes.
 _USERS_DDL = """
@@ -259,6 +295,7 @@ CREATE TABLE IF NOT EXISTS sources (
   category TEXT NOT NULL,
   home_url TEXT NOT NULL,
   rss_urls TEXT NOT NULL,
+  wp_json_urls TEXT NOT NULL DEFAULT '[]',
   scrape_home INTEGER NOT NULL,
   selector TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
@@ -438,6 +475,9 @@ def connect(db_path: Path) -> sqlite3.Connection:
     _migrate_appearances_index(conn)
     conn.executescript(_FRONT_SNAPSHOTS_DDL)
     conn.executescript(_STORY_MERGE_REJECTIONS_DDL)
+    conn.executescript(_ARTICLE_TEXTS_DDL)
+    conn.executescript(_STORY_REDACTIONS_DDL)
+    _migrate_story_redactions(conn)
     conn.executescript(_MAIL_CONFIG_DDL)
     conn.executescript(_AI_TABLES_DDL)
     conn.executescript(_CYCLES_DDL)
@@ -639,6 +679,11 @@ def _migrate_sources(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE sources ADD COLUMN removed INTEGER NOT NULL "
                 "DEFAULT 0"
             )
+        if "wp_json_urls" not in columns:
+            conn.execute(
+                "ALTER TABLE sources ADD COLUMN wp_json_urls TEXT NOT NULL "
+                "DEFAULT '[]'"
+            )
         if "proxy_mode" not in columns:
             conn.execute(
                 "ALTER TABLE sources ADD COLUMN proxy_mode TEXT NOT NULL "
@@ -695,6 +740,38 @@ def _migrate_fetches(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migrate_story_redactions(conn: sqlite3.Connection) -> None:
+    """Añade las columnas de firma sustancial a `story_redactions`."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'story_redactions'"
+    ).fetchone()
+    if exists is None:
+        return
+    columns = {
+        row["name"]
+        for row in conn.execute(
+            "PRAGMA table_info(story_redactions)"
+        ).fetchall()
+    }
+    with conn:
+        if "source_count" not in columns:
+            conn.execute(
+                "ALTER TABLE story_redactions ADD COLUMN source_count "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        if "lead_source_id" not in columns:
+            conn.execute(
+                "ALTER TABLE story_redactions ADD COLUMN lead_source_id "
+                "TEXT NOT NULL DEFAULT ''"
+            )
+        if "sources_json" not in columns:
+            conn.execute(
+                "ALTER TABLE story_redactions ADD COLUMN sources_json "
+                "TEXT NOT NULL DEFAULT '[]'"
+            )
+
+
 def _migrate_articles(conn: sqlite3.Connection) -> None:
     """Añade las columnas de firma e imagen a bases creadas antes."""
     exists = conn.execute(
@@ -734,6 +811,9 @@ def sync_sources(conn: sqlite3.Connection, sources: Sequence[models.SourceDef]) 
             source.category,
             source.home_url,
             json.dumps(list(source.rss_urls), ensure_ascii=False),
+            json.dumps(
+                list(getattr(source, "wp_json_urls", ())), ensure_ascii=False
+            ),
             1 if source.scrape_home else 0,
             source.selector,
         )
@@ -743,13 +823,15 @@ def sync_sources(conn: sqlite3.Connection, sources: Sequence[models.SourceDef]) 
         conn.executemany(
             """
             INSERT INTO sources
-              (id, name, category, home_url, rss_urls, scrape_home, selector)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+              (id, name, category, home_url, rss_urls, wp_json_urls,
+               scrape_home, selector)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               name = excluded.name,
               category = excluded.category,
               home_url = excluded.home_url,
               rss_urls = excluded.rss_urls,
+              wp_json_urls = excluded.wp_json_urls,
               scrape_home = excluded.scrape_home,
               selector = excluded.selector
             WHERE origin = 'config' AND removed = 0
@@ -773,6 +855,9 @@ def add_source(
         source.category,
         source.home_url,
         json.dumps(list(source.rss_urls), ensure_ascii=False),
+        json.dumps(
+            list(getattr(source, "wp_json_urls", ())), ensure_ascii=False
+        ),
         1 if source.scrape_home else 0,
         source.selector,
     )
@@ -781,9 +866,9 @@ def add_source(
             conn.execute(
                 """
                 INSERT INTO sources
-                  (id, name, category, home_url, rss_urls, scrape_home,
-                   selector, enabled, origin, removed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'panel', 0)
+                  (id, name, category, home_url, rss_urls, wp_json_urls,
+                   scrape_home, selector, enabled, origin, removed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'panel', 0)
                 """,
                 (source.id, *values),
             )
@@ -792,8 +877,8 @@ def add_source(
                 """
                 UPDATE sources SET
                   name = ?, category = ?, home_url = ?, rss_urls = ?,
-                  scrape_home = ?, selector = ?, enabled = 1,
-                  origin = 'panel', removed = 0
+                  wp_json_urls = ?, scrape_home = ?, selector = ?,
+                  enabled = 1, origin = 'panel', removed = 0
                 WHERE id = ?
                 """,
                 (*values, source.id),
@@ -1799,25 +1884,396 @@ def mark_headline_tried(
         )
 
 
+def merge_rejection_times(
+    conn: sqlite3.Connection,
+) -> dict[tuple[int, int], datetime]:
+    """Pares de historias descartados y cuándo se descartaron."""
+    rows = conn.execute(
+        "SELECT story_a, story_b, created_at FROM story_merge_rejections"
+    ).fetchall()
+    return {
+        (row["story_a"], row["story_b"]): _parse_dt(row["created_at"])
+        for row in rows
+    }
+
+
 def merge_rejections(conn: sqlite3.Connection) -> set[tuple[int, int]]:
     """Pares de historias que DeepSeek ya descartó como duplicadas."""
-    rows = conn.execute(
-        "SELECT story_a, story_b FROM story_merge_rejections"
-    ).fetchall()
-    return {(row["story_a"], row["story_b"]) for row in rows}
+    return set(merge_rejection_times(conn))
 
 
-def reject_merge(conn: sqlite3.Connection, a: int, b: int) -> None:
-    """Guarda que un par de historias no es el mismo hecho."""
+def reject_merge(
+    conn: sqlite3.Connection,
+    a: int,
+    b: int,
+    at: datetime | None = None,
+) -> None:
+    """Guarda que un par de historias no es el mismo hecho.
+
+    Si el par ya estaba rechazado, actualiza la fecha: así un rechazo viejo
+    no bloquea volver a preguntar cuando alguna de las historias cambia.
+    """
     story_a, story_b = sorted((a, b))
+    when = datetime.now(timezone.utc) if at is None else at
     with conn:
         conn.execute(
             """
-            INSERT OR IGNORE INTO story_merge_rejections
+            INSERT INTO story_merge_rejections
               (story_a, story_b, created_at)
             VALUES (?, ?, ?)
+            ON CONFLICT(story_a, story_b) DO UPDATE
+              SET created_at = excluded.created_at
             """,
-            (story_a, story_b, _iso(datetime.now(timezone.utc))),
+            (story_a, story_b, _iso(when)),
+        )
+
+
+def article_text(
+    conn: sqlite3.Connection, article_id: int
+) -> models.ArticleText | None:
+    """Texto extraído de un artículo, o None si no se ha intentado."""
+    row = conn.execute(
+        "SELECT * FROM article_texts WHERE article_id = ?", (article_id,)
+    ).fetchone()
+    return _article_text(row) if row is not None else None
+
+
+def article_texts(
+    conn: sqlite3.Connection, article_ids: Sequence[int]
+) -> dict[int, models.ArticleText]:
+    """Texto extraído de los artículos pedidos, en bloque."""
+    ids = sorted(set(article_ids))
+    if not ids:
+        return {}
+    result: dict[int, models.ArticleText] = {}
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT * FROM article_texts WHERE article_id IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            result[row["article_id"]] = _article_text(row)
+    return result
+
+
+def _article_text(row: sqlite3.Row) -> models.ArticleText:
+    blocks = tuple(
+        models.TextBlock(kind=str(item.get("kind") or "parrafo"), text=str(item.get("text") or ""))
+        for item in json.loads(row["blocks_json"] or "[]")
+        if isinstance(item, dict)
+    )
+    return models.ArticleText(
+        article_id=row["article_id"],
+        blocks=blocks,
+        text_hash=row["text_hash"],
+        method=row["method"],
+        warnings=tuple(json.loads(row["warnings_json"] or "[]")),
+        extracted_at=_parse_dt(row["extracted_at"]),
+        error=row["error"],
+        headline=row["headline"],
+        standfirst=row["standfirst"],
+    )
+
+
+def save_article_text(
+    conn: sqlite3.Connection,
+    article_id: int,
+    blocks: Sequence[models.TextBlock],
+    text_hash: str,
+    method: str | None,
+    warnings: Sequence[str],
+    now: datetime,
+    headline: str | None = None,
+    standfirst: str | None = None,
+) -> None:
+    """Guarda el texto extraído de un artículo."""
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO article_texts
+              (article_id, blocks_json, text_hash, method, warnings_json,
+               extracted_at, error, headline, standfirst)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            ON CONFLICT(article_id) DO UPDATE SET
+              blocks_json = excluded.blocks_json,
+              text_hash = excluded.text_hash,
+              method = excluded.method,
+              warnings_json = excluded.warnings_json,
+              extracted_at = excluded.extracted_at,
+              error = NULL,
+              headline = excluded.headline,
+              standfirst = excluded.standfirst
+            """,
+            (
+                article_id,
+                json.dumps(
+                    [{"kind": block.kind, "text": block.text} for block in blocks],
+                    ensure_ascii=False,
+                ),
+                text_hash,
+                method,
+                json.dumps(list(warnings), ensure_ascii=False),
+                _iso(now),
+                headline,
+                standfirst,
+            ),
+        )
+
+
+def mark_article_text_error(
+    conn: sqlite3.Connection,
+    article_id: int,
+    error: str,
+    warnings: Sequence[str],
+    now: datetime,
+) -> None:
+    """Anota un fallo de extracción sin borrar un texto bueno anterior."""
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO article_texts
+              (article_id, blocks_json, text_hash, method, warnings_json,
+               extracted_at, error)
+            VALUES (?, '[]', '', NULL, ?, ?, ?)
+            ON CONFLICT(article_id) DO UPDATE SET
+              extracted_at = excluded.extracted_at,
+              warnings_json = CASE
+                WHEN article_texts.text_hash = '' THEN excluded.warnings_json
+                ELSE article_texts.warnings_json
+              END,
+              error = excluded.error
+            """,
+            (
+                article_id,
+                json.dumps(list(warnings), ensure_ascii=False),
+                _iso(now),
+                error,
+            ),
+        )
+
+
+def story_redaction(
+    conn: sqlite3.Connection, story_id: int
+) -> models.StoryRedaction | None:
+    """Redacción propia de una historia, o None."""
+    row = conn.execute(
+        "SELECT * FROM story_redactions WHERE story_id = ?", (story_id,)
+    ).fetchone()
+    return _story_redaction(row) if row is not None else None
+
+
+def story_redactions(
+    conn: sqlite3.Connection, story_ids: Sequence[int]
+) -> dict[int, models.StoryRedaction]:
+    """Redacciones propias de varias historias, en bloque."""
+    ids = sorted(set(story_ids))
+    if not ids:
+        return {}
+    result: dict[int, models.StoryRedaction] = {}
+    for chunk in _chunks(ids):
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT * FROM story_redactions WHERE story_id IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            result[row["story_id"]] = _story_redaction(row)
+    return result
+
+
+def _story_redaction(row: sqlite3.Row) -> models.StoryRedaction:
+    return models.StoryRedaction(
+        story_id=row["story_id"],
+        state=row["state"],
+        headline=row["headline"],
+        standfirst=row["standfirst"],
+        paragraphs=tuple(json.loads(row["paragraphs_json"] or "[]")),
+        model=row["model"],
+        prompt_hash=row["prompt_hash"],
+        input_hash=row["input_hash"],
+        warnings=tuple(json.loads(row["warnings_json"] or "[]")),
+        created_at=_parse_dt(row["created_at"]),
+        updated_at=_parse_dt(row["updated_at"]),
+        tried_at=_parse_dt(row["tried_at"]),
+        error=row["error"],
+        source_count=int(row["source_count"] or 0),
+        lead_source_id=str(row["lead_source_id"] or ""),
+        sources=_redaction_sources(row["sources_json"]),
+    )
+
+
+def _redaction_sources(raw: str | None) -> tuple[models.RedaccionSource, ...]:
+    if not raw:
+        return ()
+    try:
+        items = json.loads(raw)
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(items, list):
+        return ()
+    sources: list[models.RedaccionSource] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        source_id = item.get("source_id")
+        source_name = item.get("source_name")
+        if (
+            not isinstance(source_id, str)
+            or not isinstance(source_name, str)
+            or not source_id
+            or not source_name
+            or source_id in seen
+        ):
+            continue
+        seen.add(source_id)
+        sources.append(
+            models.RedaccionSource(
+                source_id=source_id, source_name=source_name
+            )
+        )
+    return tuple(sources)
+
+
+def save_story_redaction(
+    conn: sqlite3.Connection,
+    story_id: int,
+    headline: str,
+    standfirst: str,
+    paragraphs: Sequence[str],
+    model: str,
+    prompt_hash: str,
+    input_hash: str,
+    warnings: Sequence[str],
+    now: datetime,
+    source_count: int = 0,
+    lead_source_id: str = "",
+    sources: Sequence[models.RedaccionSource] = (),
+) -> None:
+    """Guarda una redacción lista y limpia el error anterior."""
+    stamp = _iso(now)
+    sources_json = json.dumps(
+        [
+            {"source_id": source.source_id, "source_name": source.source_name}
+            for source in sources
+        ],
+        ensure_ascii=False,
+    )
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO story_redactions
+              (story_id, state, headline, standfirst, paragraphs_json, model,
+               prompt_hash, input_hash, warnings_json, created_at, updated_at,
+               tried_at, error, source_count, lead_source_id, sources_json)
+            VALUES (?, 'lista', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+            ON CONFLICT(story_id) DO UPDATE SET
+              state = 'lista',
+              headline = excluded.headline,
+              standfirst = excluded.standfirst,
+              paragraphs_json = excluded.paragraphs_json,
+              model = excluded.model,
+              prompt_hash = excluded.prompt_hash,
+              input_hash = excluded.input_hash,
+              warnings_json = excluded.warnings_json,
+              created_at = COALESCE(story_redactions.created_at, excluded.created_at),
+              updated_at = excluded.updated_at,
+              tried_at = NULL,
+              error = NULL,
+              source_count = excluded.source_count,
+              lead_source_id = excluded.lead_source_id,
+              sources_json = excluded.sources_json
+            """,
+            (
+                story_id,
+                headline,
+                standfirst,
+                json.dumps(list(paragraphs), ensure_ascii=False),
+                model,
+                prompt_hash,
+                input_hash,
+                json.dumps(list(warnings), ensure_ascii=False),
+                stamp,
+                stamp,
+                source_count,
+                lead_source_id,
+                sources_json,
+            ),
+        )
+
+
+def update_story_redaction_sources(
+    conn: sqlite3.Connection,
+    story_id: int,
+    sources: Sequence[models.RedaccionSource],
+) -> None:
+    """Completa las fuentes de una redacción antigua sin tocar su texto."""
+    if not sources:
+        return
+    sources_json = json.dumps(
+        [
+            {"source_id": source.source_id, "source_name": source.source_name}
+            for source in sources
+        ],
+        ensure_ascii=False,
+    )
+    with conn:
+        conn.execute(
+            "UPDATE story_redactions SET sources_json = ? "
+            "WHERE story_id = ? AND state = 'lista'",
+            (sources_json, story_id),
+        )
+
+
+def mark_story_redaction_failed(
+    conn: sqlite3.Connection,
+    story_id: int,
+    prompt_hash: str,
+    input_hash: str,
+    error: str,
+    warnings: Sequence[str],
+    now: datetime,
+) -> None:
+    """Anota un intento fallido; si había una redacción lista, la conserva."""
+    stamp = _iso(now)
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO story_redactions
+              (story_id, state, prompt_hash, input_hash, warnings_json,
+               updated_at, tried_at, error)
+            VALUES (?, 'fallida', ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(story_id) DO UPDATE SET
+              state = CASE
+                WHEN story_redactions.state = 'lista' THEN 'lista'
+                ELSE 'fallida'
+              END,
+              prompt_hash = CASE
+                WHEN story_redactions.state = 'lista' THEN story_redactions.prompt_hash
+                ELSE excluded.prompt_hash
+              END,
+              input_hash = CASE
+                WHEN story_redactions.state = 'lista' THEN story_redactions.input_hash
+                ELSE excluded.input_hash
+              END,
+              warnings_json = excluded.warnings_json,
+              updated_at = CASE
+                WHEN story_redactions.state = 'lista' THEN story_redactions.updated_at
+                ELSE excluded.updated_at
+              END,
+              tried_at = excluded.tried_at,
+              error = excluded.error
+            """,
+            (
+                story_id,
+                prompt_hash,
+                input_hash,
+                json.dumps(list(warnings), ensure_ascii=False),
+                stamp,
+                stamp,
+                error[:500],
+            ),
         )
 
 
@@ -1853,10 +2309,20 @@ def merge_stories(
             (keep_id, drop_id),
         )
         conn.execute(
-            "UPDATE stories SET first_seen = ? WHERE id = ?",
+            """
+            UPDATE stories
+            SET first_seen = ?, gen_title = NULL, gen_title_at = NULL,
+                gen_title_sources = NULL, gen_title_facts = NULL,
+                gen_title_tried_at = NULL
+            WHERE id = ?
+            """,
             (_iso(first_seen), keep_id),
         )
         _recompute_story(conn, keep_id, updated_at)
+        conn.execute(
+            "DELETE FROM story_redactions WHERE story_id IN (?, ?)",
+            (keep_id, drop_id),
+        )
         conn.execute("DELETE FROM stories WHERE id = ?", (drop_id,))
         conn.execute(
             "DELETE FROM story_merge_rejections "
@@ -2221,6 +2687,11 @@ def _source_row(row: sqlite3.Row) -> models.SourceRow:
         category=row["category"],
         home_url=row["home_url"],
         rss_urls=tuple(json.loads(row["rss_urls"])),
+        wp_json_urls=(
+            tuple(json.loads(row["wp_json_urls"]))
+            if "wp_json_urls" in row.keys()
+            else ()
+        ),
         scrape_home=bool(row["scrape_home"]),
         selector=row["selector"],
         enabled=bool(row["enabled"]),

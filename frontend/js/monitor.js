@@ -260,10 +260,17 @@ export function renderHourlyBars(
 /** Nombre en castellano de cada tipo de llamada de IA. */
 export const AI_KIND_LABELS = {
   tag: "Etiquetado",
-  embed: "Vectores",
+  embed: "Vectores de artículos",
   cluster: "Agrupado",
-  digest: "Resumen",
+  merge: "Fusión de duplicados",
   titulares: "Titulares generados",
+  view: "Vistas (histórico)",
+  view_match: "Vistas: emparejamiento",
+  view_embed: "Vistas: creación",
+  profile: "Perfil de interés",
+  digest: "Resumen diario",
+  redaccion: "Redacción propia",
+  redaccion_verificacion: "Verificación de redacción",
 };
 
 export function aiKindLabel(kind) {

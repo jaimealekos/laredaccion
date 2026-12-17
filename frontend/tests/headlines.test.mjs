@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 
 import {
   displayHref,
+  displayStandfirst,
   displayTitle,
   generatedTitle,
   groupSources,
-  headlineUsageRows,
   publicationOrder,
   showsTitleChanged,
+  storyRedaction,
 } from "../js/headlines.js";
 
 const lead = {
@@ -78,60 +79,25 @@ test("groupSources conserva el orden de articles y no repite medios", () => {
   assert.deepEqual(groupSources(null), []);
 });
 
-test("headlineUsageRows solo saca días con titulares y calcula porcentajes", () => {
-  const month = [
-    {
-      day: "2026-12-01",
-      by_kind: {
-        titulares: {
-          calls: 2,
-          prompt_tokens: 10,
-          completion_tokens: 5,
-          usd: 0.5,
-        },
-        tag: { calls: 1, prompt_tokens: 1, completion_tokens: 1, usd: 0.5 },
-      },
+test("la redacción propia manda en titular y entradilla sobre lo demás", () => {
+  const story = {
+    id: 8,
+    title: "Titular del medio",
+    summary: "Entradilla RSS",
+    lead,
+    generated_title: { text: "Titular generado", generated_at: "2026-12-16T10:00:00Z" },
+    redaccion: {
+      headline: "Titular de La Redacción",
+      standfirst: "Entradilla redactada.",
+      paragraphs: ["Primer párrafo."],
     },
-    {
-      day: "2026-12-02",
-      by_kind: {
-        tag: { calls: 1, prompt_tokens: 1, completion_tokens: 1, usd: 0.25 },
-      },
-    },
-    {
-      day: "2026-12-03",
-      by_kind: {
-        titulares: {
-          calls: 1,
-          prompt_tokens: 7,
-          completion_tokens: 3,
-          usd: 0.75,
-        },
-      },
-    },
-  ];
+  };
 
-  assert.deepEqual(headlineUsageRows(month), {
-    rows: [
-      {
-        day: "2026-12-01",
-        calls: 2,
-        tokens: 15,
-        usd: 0.5,
-        percent: 50,
-      },
-      {
-        day: "2026-12-03",
-        calls: 1,
-        tokens: 10,
-        usd: 0.75,
-        percent: 100,
-      },
-    ],
-    total: { calls: 3, tokens: 25, usd: 1.25, percent: 62.5 },
-  });
-  assert.deepEqual(headlineUsageRows(null), {
-    rows: [],
-    total: { calls: 0, tokens: 0, usd: 0, percent: 0 },
-  });
+  assert.equal(storyRedaction(story).headline, "Titular de La Redacción");
+  assert.equal(displayTitle(story), "Titular de La Redacción");
+  assert.equal(displayStandfirst(story), "Entradilla redactada.");
+  assert.equal(showsTitleChanged(story), false);
+  assert.equal(displayStandfirst({ total: "sin nada" }), "");
+  assert.equal(displayStandfirst({ summary: "Resumen actual", lead }), "Resumen actual");
+  assert.equal(storyRedaction({ redaccion: { headline: "Sin cuerpo" } }), null);
 });

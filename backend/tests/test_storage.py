@@ -1134,6 +1134,37 @@ def test_merge_stories_mueve_articulos_recalcula_y_borra_rechazos(conn):
     } == {keep_id}
 
 
+def test_merge_stories_borra_el_titular_generado(conn):
+    storage.sync_sources(conn, [_source()])
+    old = datetime(2026, 11, 26, 8, 0, tzinfo=UTC)
+    new = datetime(2026, 11, 26, 10, 0, tzinfo=UTC)
+    keep_id, _ = _create_story(conn, "https://uno.example/k", "A", [1.0, 0.0], old)
+    drop_id, _ = _create_story(conn, "https://uno.example/d", "B", [0.0, 1.0], new)
+    with conn:
+        conn.execute(
+            """
+            UPDATE stories
+            SET gen_title = 'Titular viejo', gen_title_at = ?,
+                gen_title_sources = 2, gen_title_facts = '[]',
+                gen_title_tried_at = ?
+            WHERE id = ?
+            """,
+            (old.isoformat(), old.isoformat(), keep_id),
+        )
+
+    storage.merge_stories(conn, keep_id, drop_id)
+
+    row = conn.execute(
+        """
+        SELECT gen_title, gen_title_at, gen_title_sources,
+               gen_title_facts, gen_title_tried_at
+        FROM stories WHERE id = ?
+        """,
+        (keep_id,),
+    ).fetchone()
+    assert tuple(row) == (None, None, None, None, None)
+
+
 def test_merge_rejections_ordena_el_par_e_inserta_una_vez(conn):
     storage.reject_merge(conn, 9, 3)
     storage.reject_merge(conn, 3, 9)
@@ -1144,6 +1175,19 @@ def test_merge_rejections_ordena_el_par_e_inserta_una_vez(conn):
     ).fetchall()
     assert len(rows) == 1
     assert rows[0]["created_at"]
+
+
+def test_reject_merge_actualiza_la_fecha_al_rechazar_de_nuevo(conn):
+    first = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    second = datetime(2026, 12, 16, 11, 30, tzinfo=UTC)
+    storage.reject_merge(conn, 9, 3, at=first)
+    storage.reject_merge(conn, 3, 9, at=second)
+
+    assert storage.merge_rejections(conn) == {(3, 9)}
+    assert storage.merge_rejection_times(conn) == {(3, 9): second}
+    assert conn.execute(
+        "SELECT COUNT(*) FROM story_merge_rejections"
+    ).fetchone()[0] == 1
 
 
 def test_merge_stories_valida_ids(conn):
@@ -1446,6 +1490,7 @@ def test_connect_migra_una_base_sin_ideologia_ni_historial_de_titulares(tmp_path
             row["name"] for row in conn.execute("PRAGMA table_info(sources)")
         }
         assert "ideology" in columns
+        assert "wp_json_urls" in columns
         row = conn.execute(
             "SELECT ideology FROM sources WHERE id = 'medio'"
         ).fetchone()

@@ -193,9 +193,14 @@ def public_stories(
         title_like = " AND ".join(
             "s.gen_title LIKE ? ESCAPE '\\'" for _ in terms
         )
+        red_like = " AND ".join(
+            "r.headline LIKE ? ESCAPE '\\'" for _ in terms
+        )
         conditions.append(
             f"""
-            ((s.gen_title IS NOT NULL AND {title_like}) OR EXISTS (
+            ((s.gen_title IS NOT NULL AND {title_like})
+             OR (r.headline IS NOT NULL AND {red_like})
+             OR EXISTS (
               SELECT 1 FROM articles a
               JOIN articles_fts ON articles_fts.rowid = a.id
               WHERE a.story_id = s.id AND articles_fts MATCH ?
@@ -203,12 +208,16 @@ def public_stories(
             """
         )
         params.extend(f"%{_escape_like(term)}%" for term in terms)
+        params.extend(f"%{_escape_like(term)}%" for term in terms)
         params.append(_fts_title_query(terms))
 
     rows = conn.execute(
         f"""
-        SELECT s.id, s.title, s.gen_title, s.first_seen, s.updated_at
+        SELECT s.id, s.title, s.gen_title, s.first_seen, s.updated_at,
+               r.headline AS red_headline, r.standfirst AS red_standfirst
         FROM stories s
+        LEFT JOIN story_redactions r
+          ON r.story_id = s.id AND r.state = 'lista'
         WHERE {' AND '.join(conditions)}
         ORDER BY s.first_seen DESC, s.id DESC
         LIMIT ? OFFSET ?
@@ -225,8 +234,9 @@ def public_stories(
         items.append(
             {
                 "id": row["id"],
-                "title": row["gen_title"] or row["title"],
-                "generated": bool(row["gen_title"]),
+                "title": row["red_headline"] or row["gen_title"] or row["title"],
+                "generated": bool(row["red_headline"] or row["gen_title"]),
+                "summary": row["red_standfirst"],
                 "first_seen": row["first_seen"],
                 "updated_at": row["updated_at"],
                 "n_sources": len(
@@ -253,11 +263,13 @@ def rss(items: Sequence[dict], public_url: str) -> str:
     ]
     for item in items:
         link = root + item["url"]
-        description = "<br>".join(
+        links = "<br>".join(
             f'<a href="{escape(article["url"], _ATTR_ENTITIES)}">'
             f'{escape(article["source_name"])}: {escape(article["title"])}</a>'
             for article in item["articles"]
         )
+        summary = item.get("summary")
+        description = f"{escape(summary)}<br>{links}" if summary else links
         parts.extend(
             [
                 "<item>",

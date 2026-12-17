@@ -20,3 +20,19 @@ sources:
   - {id: larazon, name: La Razón, category: general, home_url: "https://www.larazon.es", rss_urls: ["https://www.larazon.es/?outputType=xml"], scrape_home: true}
   - {id: marca, name: Marca, category: deportes, home_url: "https://www.marca.com", rss_urls: ["https://e00-marca.uecdn.es/rss/portada.xml"], scrape_home: true}
   - {id: as, name: AS, category: deportes, home_url: "https://as.com", rss_urls: ["https://feeds.as.com/mrss-s/pages/as/site/as.com/portada"], scrape_home: false}
+  - id: efe
+    name: EFE
+    category: general
+    home_url: "https://efe.com"
+    rss_urls: []
+    wp_json_urls:
+      - "https://efe.com/wp-json/wp/v2/posts?per_page=100&_fields=link,title,date_gmt,excerpt"
+    scrape_home: false
+  - id: europapress
+    name: Europa Press
+    category: general
+    home_url: "https://www.europapress.es"
+    rss_urls:
+      - "https://www.europapress.es/rss/rss.aspx"
+    scrape_home: true
+    selector: 'a[href*="/noticia-"]'

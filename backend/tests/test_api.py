@@ -2,6 +2,7 @@
 
 import json
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -1005,6 +1006,8 @@ def test_ai_usage_devuelve_dias_meses_y_proyeccion(tmp_path):
     assert len(body["week"]) == 7
     assert len(body["year"]) == 12
     assert body["by_kind"][0]["key"] == "digest"
+    assert body["by_kind_today"][0]["key"] == "digest"
+    assert body["by_kind_today"][0]["usd"] == 0.5
     assert body["by_model"][0]["key"] == "modelo"
     assert len(body["month_kinds_by_day"]) >= 28
     today = next(
@@ -1350,3 +1353,29 @@ def test_ranking_publico_devuelve_items_y_valida_parametros(tmp_path):
     assert anonymous.get(
         "/api/v1/ranking", params={"offset": -1}
     ).status_code == 400
+
+
+def test_frontend_sirve_manifest_e_iconos_de_web_app(tmp_path):
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
+    client, _ = _make(tmp_path, frontend_dir=frontend)
+
+    index = client.get("/")
+    assert index.status_code == 200
+    assert '<link rel="manifest" href="manifest.webmanifest">' in index.text
+
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.status_code == 200
+    assert manifest.headers["content-type"].startswith(
+        "application/manifest+json"
+    )
+    assert manifest.json()["short_name"] == "La Redacción"
+
+    for path, content_type in (
+        ("/icons/apple-touch-icon.png", "image/png"),
+        ("/icons/icon-192.png", "image/png"),
+        ("/favicon.ico", "image/"),
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert response.headers["content-type"].startswith(content_type)
+        assert response.headers["cache-control"] == "no-cache"

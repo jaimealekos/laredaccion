@@ -476,6 +476,7 @@ def test_ai_usage_report_por_tipo_y_modelo_ordena_por_gasto(conn):
 
     assert [bucket.key for bucket in report.by_kind] == ["digest", "tag"]
     assert report.by_kind[0].usd == pytest.approx(0.8)
+    assert [bucket.key for bucket in report.by_kind_today] == []
     assert [bucket.key for bucket in report.by_model] == ["m2", "m1"]
     assert report.by_model[0].usd == pytest.approx(1.1)
 
@@ -505,3 +506,25 @@ def test_ai_usage_report_desglosa_el_mes_por_dia_y_tipo(conn):
     assert by_day["2026-11-19"].by_kind["titulares"].calls == 1
     assert by_day["2026-11-19"].by_kind["tag"].usd == pytest.approx(0.2)
     assert by_day["2026-11-20"].by_kind == {}
+
+
+def test_ai_usage_report_separa_el_consumo_de_hoy_por_funcion(conn):
+    now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    userdata.record_ai_usage(
+        conn, _usage_record(now - timedelta(hours=1), 0.4, "redaccion", "m1", "r1")
+    )
+    userdata.record_ai_usage(
+        conn, _usage_record(now - timedelta(hours=2), 0.1, "merge", "m1", "r2")
+    )
+    userdata.record_ai_usage(
+        conn, _usage_record(now - timedelta(days=2), 0.8, "tag", "m1", "r3")
+    )
+
+    report = userdata.ai_usage_report(conn, now)
+
+    assert [bucket.key for bucket in report.by_kind_today] == [
+        "redaccion",
+        "merge",
+    ]
+    assert report.by_kind_today[0].usd == pytest.approx(0.4)
+    assert report.by_kind_today[1].usd == pytest.approx(0.1)

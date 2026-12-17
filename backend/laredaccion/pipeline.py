@@ -30,6 +30,7 @@ from . import (
     models,
     netguard,
     proxy,
+    redaccion,
     storage,
     userdata,
     views,
@@ -365,6 +366,12 @@ class Pipeline:
             ),
             0,
         )
+        self._stage(
+            errors,
+            "redaccion",
+            lambda: self._run_redaccion(settings, now, errors),
+            0,
+        )
         view_matches = self._stage(
             errors,
             "vistas",
@@ -389,6 +396,55 @@ class Pipeline:
             False,
         )
         return enrich, cluster, view_matches, digest_made
+
+    def _run_redaccion(
+        self, settings: Settings, now: datetime, errors: list[str]
+    ) -> int:
+        """Genera redacciones propias para el top de portada con presupuesto."""
+        if (
+            not settings.redaccion.activada
+            or self._ai is None
+            or not getattr(self._ai, "ready", True)
+        ):
+            return 0
+        proxy_config, proxy_client = self._proxy_client(settings, errors)
+        modes = {
+            source.id: source.proxy_mode
+            for source in storage.list_sources(self._conn)
+        }
+
+        def fetch_html(article: models.Article):
+            mode = modes.get(article.source_id, "direct")
+            state = proxy.source_state(self._conn, article.source_id)
+            plan = proxy.plan_for(mode, state, now, proxy_client)
+            if proxy_client is None and plan.mode != "always":
+                plan = None
+            page = fetcher.fetch_article_html(self._http, article.url, plan)
+            return page.html, page.error
+
+        try:
+            stats = redaccion.process_pending(
+                self._conn,
+                self._ai,
+                settings,
+                now,
+                fetch_html=fetch_html,
+            )
+        finally:
+            if proxy_client is not None:
+                proxy_client.close()
+        if stats.generated:
+            # La web debe ver de inmediato el titular y el cuerpo redactados,
+            # no una entrada vieja de la caché de lectura.
+            self._cache.invalidate_all()
+        if stats.generated or stats.failed or stats.extracted:
+            _LOGGER.info(
+                "Redacción propia: %d generadas, %d fallidas, %d textos extraídos",
+                stats.generated,
+                stats.failed,
+                stats.extracted,
+            )
+        return stats.generated
 
     def _update_profiles(self, settings: Settings, now: datetime) -> int:
         """Recalcula el perfil de cada cuenta con eventos en la ventana."""

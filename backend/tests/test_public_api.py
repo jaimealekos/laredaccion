@@ -468,3 +468,39 @@ def test_rss_enlaza_cada_historia_una_sola_vez_y_escapa_comillas():
     assert "<link>https://redaccion.example/#/historia/7</link>" in xml
     assert "\x01" not in xml
     assert '"b' not in xml.split("<description>", 2)[2]
+
+
+def test_historias_publicas_usan_titular_y_entradilla_de_la_redaccion(tmp_path):
+    context = _build_client(tmp_path)
+    conn = storage.connect(context.db_path)
+    try:
+        storage.save_story_redaction(
+            conn,
+            context.story_id,
+            "Titular propio de La Redacción",
+            "Entradilla propia de la historia.",
+            ["Párrafo uno.", "Párrafo dos."],
+            "modelo",
+            "prompt",
+            "input",
+            [],
+            datetime.now(UTC),
+        )
+    finally:
+        conn.close()
+    _, key = _approved_key(context.client)
+
+    story = context.client.get(
+        "/api/public/v1/stories", params={"key": key}
+    ).json()["items"][0]
+    assert story["title"] == "Titular propio de La Redacción"
+    assert story["summary"] == "Entradilla propia de la historia."
+    found = context.client.get(
+        "/api/public/v1/stories", params={"key": key, "q": "La Redacción"}
+    ).json()["items"]
+    assert [item["id"] for item in found] == [context.story_id]
+    rss = context.client.get(
+        "/api/public/v1/rss", params={"key": key}
+    ).text
+    assert "Titular propio de La Redacción" in rss
+    assert "Entradilla propia de la historia." in rss

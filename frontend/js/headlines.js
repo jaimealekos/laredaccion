@@ -1,12 +1,7 @@
-/* Titulares generados: lógica pura de presentación y consumo. */
+/* Titulares generados: lógica pura de presentación. */
 
 function asArray(value) {
   return Array.isArray(value) ? value : [];
-}
-
-function number(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /** Titular generado, o null si la historia no tiene uno válido. */
@@ -15,9 +10,42 @@ export function generatedTitle(story) {
   return typeof text === "string" && text.trim() ? text : null;
 }
 
-/** Titular que se muestra en tarjetas y página: el generado o el del lead. */
+/** Redacción propia lista de la historia, o null. */
+export function storyRedaction(story) {
+  const redaction = story?.redaccion;
+  if (
+    !redaction ||
+    typeof redaction.headline !== "string" ||
+    !redaction.headline.trim() ||
+    typeof redaction.standfirst !== "string" ||
+    !redaction.standfirst.trim() ||
+    !Array.isArray(redaction.paragraphs) ||
+    redaction.paragraphs.length === 0
+  ) {
+    return null;
+  }
+  return redaction;
+}
+
+/** Titular que se muestra en tarjetas y página: redacción, generado o lead. */
 export function displayTitle(story) {
-  return generatedTitle(story) ?? story?.title ?? story?.lead?.title ?? "";
+  return (
+    storyRedaction(story)?.headline ??
+    generatedTitle(story) ??
+    story?.title ??
+    story?.lead?.title ??
+    ""
+  );
+}
+
+/** Entradilla visible: la de la redacción o, si no, la del resumen actual. */
+export function displayStandfirst(story) {
+  return (
+    storyRedaction(story)?.standfirst ||
+    story?.summary ||
+    story?.lead?.summary ||
+    ""
+  );
 }
 
 /** Enlace del titular visible: siempre la ficha de la historia. */
@@ -27,7 +55,11 @@ export function displayHref(story) {
 
 /** La marca «Titular modificado» solo tiene sentido con el titular de un medio. */
 export function showsTitleChanged(story) {
-  return !generatedTitle(story) && Boolean(story?.lead?.title_changed);
+  return (
+    !storyRedaction(story) &&
+    !generatedTitle(story) &&
+    Boolean(story?.lead?.title_changed)
+  );
 }
 
 /** Artículos por orden de llegada a La Redacción (primero, segundo…). */
@@ -64,47 +96,4 @@ export function groupSources(story) {
     });
   }
   return result;
-}
-
-/**
- * Filas de «Titulares generados por día» a partir de `month_kinds_by_day`.
- *
- * Solo incluye días con llamadas de tipo `titulares` y añade el total del mes.
- */
-export function headlineUsageRows(monthKindsByDay) {
-  const rows = [];
-  const total = { calls: 0, tokens: 0, usd: 0 };
-  let monthUsd = 0;
-
-  for (const day of asArray(monthKindsByDay)) {
-    const byKind = day?.by_kind ?? {};
-    const dayUsd = Object.values(byKind).reduce(
-      (sum, bucket) => sum + number(bucket?.usd),
-      0,
-    );
-    monthUsd += dayUsd;
-    const bucket = byKind.titulares;
-    if (!bucket || number(bucket.calls) <= 0) continue;
-    const usd = number(bucket.usd);
-    const tokens =
-      number(bucket.prompt_tokens) + number(bucket.completion_tokens);
-    rows.push({
-      day: day?.day ?? "",
-      calls: number(bucket.calls),
-      tokens,
-      usd,
-      percent: dayUsd > 0 ? (usd / dayUsd) * 100 : 0,
-    });
-    total.calls += number(bucket.calls);
-    total.tokens += tokens;
-    total.usd += usd;
-  }
-
-  return {
-    rows,
-    total: {
-      ...total,
-      percent: monthUsd > 0 ? (total.usd / monthUsd) * 100 : 0,
-    },
-  };
 }

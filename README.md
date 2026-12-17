@@ -17,7 +17,7 @@ libre y se instala en tu propio equipo o servidor con Docker.
 ## Qué hace, paso a paso
 
 1. **Recoge las portadas.** Cada 30 minutos (lo eliges tú) lee la portada y los RSS de cada
-   periódico: titular, entradilla, imagen, autor y posición en la portada. Trae 21 medios españoles de
+   periódico: titular, entradilla, imagen, autor y posición en la portada. Trae 23 medios españoles de
    serie, y puedes añadir cualquier otro escribiendo su dirección: el programa descubre solo cómo
    leerlo, sin programar nada.
 2. **Entiende cada titular.** Un modelo de IA etiqueta cada titular nuevo (tema, tipo de pieza, ámbito y
@@ -25,9 +25,11 @@ libre y se instala en tu propio equipo o servidor con Docker.
 3. **Junta la misma noticia.** Cuando varios periódicos cuentan el mismo hecho, sus titulares se
    agrupan en una sola **historia**, aunque cada uno lo diga con palabras distintas. La agrupación
    evita mezclar temas distintos y fusiona los seguimientos del mismo caso.
-4. **Reescribe el titular.** Con los titulares de todos los medios de la historia, la IA escribe un
-   único titular fáctico, sin clickbait, sin citas ni preguntas y sin adjetivos valorativos. Solo usa
-   datos presentes en los originales y se aplica a todas las noticias, también a las de un solo medio.
+4. **Redacta la noticia.** En las historias que salen en portada, la IA reúne el texto de varias
+   fuentes y escribe un titular y una entradilla limpios y un cuerpo en pirámide invertida, siguiendo
+   las reglas de Auténtico Estilete: solo datos presentes en las fuentes, sin clickbait, sin
+   valoraciones añadidas y con las atribuciones y discrepancias claras. En el resto de historias se
+   mantiene el titular reescrito a partir de los titulares de todos los medios.
 5. **Mide la importancia.** Una historia que abre cinco portadas pesa más que una que solo da un
    medio en un rincón.
 6. **Aprende lo que te interesa sin preguntarte.** Se fija en qué miras, qué abres y cuánto tiempo
@@ -39,8 +41,9 @@ libre y se instala en tu propio equipo o servidor con Docker.
 
 **El resultado:** una sola portada con lo que importa hoy, sin repeticiones y en tu orden. Además:
 
-- **Titular reescrito y ficha completa.** El titular de la portada abre la historia; dentro están
-  todos los medios, el orden temporal en que publicaron, los titulares originales y los enlaces.
+- **Redacción propia, titular reescrito y ficha completa.** El titular y la entradilla de portada
+  abren la historia; dentro está el cuerpo redactado y, debajo, todos los medios con su orden
+  temporal, sus titulares originales y los enlaces.
 - **Comparar titulares.** Ves cómo lo cuenta cada medio, uno al lado del otro, y qué medios lo dan y
   cuáles no.
 - **Vistas a tu medida.** Escribe «Vivienda y alquiler en Madrid» y tienes una sección que se llena
@@ -49,6 +52,7 @@ libre y se instala en tu propio equipo o servidor con Docker.
   opinión no salen en la portada.
 - **Búsqueda, archivo y ranking de medios** (noticias y titulares cambiados por semana o mes).
 - **La portada de cada periódico** tal como la tiene ahora mismo.
+- **Icono propio e instalación como app web.** Se añade a la pantalla de inicio en iPhone/iPad o Android con su icono; en la portada, lo no leído lleva un filete rojo fino discontinuo y las noticias abiertas quedan en un gris sutil.
 - **API pública y RSS** de solo lectura, con clave, filtrables por fecha y palabra.
 - **Varias cuentas.** Cada persona tiene su perfil, sus vistas y sus periódicos. El administrador
   invita a las demás por correo. Cada cuenta ordena sus periódicos por categoría; ese orden decide
@@ -73,11 +77,11 @@ arriba, es la noticia del día. Si solo la da una, eso también dice algo.
 portadas. Así no te quedas solo con tus temas, y una noticia grande te llega aunque nunca abras esa
 sección. El programa no busca que pases más rato en él.
 
-**La IA reescribe los titulares, sin inventar.** Lee los titulares de todos los medios de una
-historia y escribe uno solo, fáctico y sin clickbait; no añade cifras ni nombres que no estén en los
-originales. El titular abre la ficha de la historia, donde están los medios, el orden en que
-publicaron y los enlaces a cada uno. La portada no te manda a un periódico concreto: te cuenta el
-hecho y te deja elegir dónde leerlo.
+**La IA reescribe sin inventar.** Lee los titulares y, en las historias de portada, el texto de
+varias fuentes, y escribe un titular, una entradilla y un cuerpo limpios, fácticos y sin clickbait;
+no añade cifras ni nombres que no estén en los originales y comprueba por código que no aparezcan
+cifras o citas inventadas. La portada no te manda a un periódico concreto: te cuenta el hecho y te
+deja elegir dónde leerlo, con todos los medios y enlaces a un clic.
 
 **Es tuyo.** Corre en tu equipo, la fórmula está a la vista y nadie más sabe qué lees.
 

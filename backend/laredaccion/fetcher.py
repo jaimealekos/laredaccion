@@ -251,6 +251,79 @@ def parse_rss(xml: bytes, source_id: str) -> list[RawItem]:
     return items
 
 
+def _iso_datetime(value: object) -> datetime | None:
+    """Convierte una fecha ISO de JSON (con o sin zona) a datetime UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _wp_section(url: str) -> str | None:
+    """Sección de un artículo de WordPress según la primera parte de su ruta."""
+    parts = [part for part in urlsplit(url).path.split("/") if part]
+    if not parts:
+        return None
+    return parts[0]
+
+
+def parse_wp_posts(raw: bytes, source_id: str) -> list[RawItem]:
+    """Convierte la respuesta de `/wp-json/wp/v2/posts` en titulares."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"JSON de WordPress inválido: {exc}") from None
+    if not isinstance(data, list):
+        raise ValueError("La respuesta de WordPress no es una lista de artículos")
+    items: list[RawItem] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        raw_title = entry.get("title")
+        if isinstance(raw_title, dict):
+            raw_title = raw_title.get("rendered")
+        title = _clean_text(raw_title if isinstance(raw_title, str) else "")
+        link = entry.get("link")
+        if not isinstance(link, str) or not link.strip() or not title:
+            continue
+        try:
+            url = canonical_url(link.strip())
+        except ValueError:
+            continue
+        raw_excerpt = entry.get("excerpt")
+        if isinstance(raw_excerpt, dict):
+            raw_excerpt = raw_excerpt.get("rendered")
+        summary = _clean_text(
+            raw_excerpt if isinstance(raw_excerpt, str) else ""
+        )[:SUMMARY_MAX_LEN]
+        items.append(
+            RawItem(
+                source_id=source_id,
+                url=url,
+                title=title,
+                summary=summary or None,
+                section=_wp_section(url),
+                image=None,
+                published_at=_iso_datetime(
+                    entry.get("date_gmt") or entry.get("date")
+                ),
+                position=None,
+                heading_level=None,
+                author=None,
+                origin="wp_json",
+            )
+        )
+    return items
+
+
 def registered_domain(host: str) -> str:
     """Devuelve los dos últimos segmentos del host."""
     segments = [segment for segment in host.rstrip(".").split(".") if segment]
@@ -408,6 +481,38 @@ def merge_items(home: Sequence[RawItem], rss: Sequence[RawItem]) -> list[RawItem
         seen.add(item.url)
 
     return merged
+
+
+class ArticlePage(NamedTuple):
+    """HTML de un artículo para extraer su texto, sin levantar excepciones."""
+
+    html: str | None
+    error: str | None
+    via_proxy: bool = False
+    proxy_error: str | None = None
+
+
+def fetch_article_html(
+    client: netguard.SafeClient,
+    url: str,
+    plan: proxy.ProxyPlan | None = None,
+) -> ArticlePage:
+    """Descarga el HTML de un artículo aplicando el modo de proxy del medio."""
+    result = _routed_fetch(client, url, plan)
+    if result.response is None:
+        return ArticlePage(
+            None,
+            result.reason or "sin respuesta",
+            result.via_proxy or result.proxy_error is not None,
+            result.proxy_error,
+        )
+    try:
+        html = result.response.text
+    except Exception as exc:
+        return ArticlePage(
+            None, _failure_reason(exc), result.via_proxy, result.proxy_error
+        )
+    return ArticlePage(html, None, result.via_proxy, result.proxy_error)
 
 
 def fetch_page_meta(
@@ -726,6 +831,7 @@ def fetch_source(
     """Descarga las vías de una fuente y combina sus titulares."""
     warnings: list[str] = []
     rss_items: list[RawItem] = []
+    wp_items: list[RawItem] = []
     home_items: list[RawItem] = []
     via_proxy = False
     direct_ok = False
@@ -751,6 +857,18 @@ def fetch_source(
         except Exception as exc:
             warnings.append(f"{url}: {_failure_reason(exc)}")
 
+    for url in getattr(source, "wp_json_urls", ()):
+        result = fetch(url)
+        if result.response is None:
+            warnings.append(_warning(url, result.reason))
+            continue
+        if result.reason:
+            warnings.append(result.reason)
+        try:
+            wp_items.extend(parse_wp_posts(result.response.content, source.id))
+        except Exception as exc:
+            warnings.append(f"{url}: {_failure_reason(exc)}")
+
     if source.scrape_home:
         result = fetch(source.home_url)
         if result.response is None:
@@ -769,7 +887,13 @@ def fetch_source(
             except Exception as exc:
                 warnings.append(f"{source.home_url}: {_failure_reason(exc)}")
 
-    items = merge_items(home_items, rss_items)
+    feed_items = list(rss_items)
+    seen_urls = {item.url for item in feed_items}
+    for item in wp_items:
+        if item.url not in seen_urls:
+            feed_items.append(item)
+            seen_urls.add(item.url)
+    items = merge_items(home_items, feed_items)
     if items:
         return FetchOutcome(
             ok=True,

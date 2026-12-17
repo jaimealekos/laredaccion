@@ -69,8 +69,22 @@ settings:
   cluster:
     same_threshold: 0.85
     doubt_threshold: 0.55
-    merge_threshold: 0.75
+    merge_threshold: 0.66
     window_hours: 48
+  # Redacción propia (titular, entradilla y cuerpo fusionando fuentes).
+  # Solo se genera para el top de Portada general y se cachea por historia.
+  redaccion:
+    activada: true
+    portada_top: 40
+    max_fuentes: 5
+    min_fuentes: 1
+    max_chars_fuente: 8000
+    max_chars_total: 30000
+    max_por_ciclo: 3
+    min_intervalo_min: 60
+    regen_crecimiento: 0.3
+    max_tokens: 4000
+    verificar: false
   # Parámetros del cálculo del perfil de interés.
   interest:
     window_days: 60

@@ -37,3 +37,4 @@ tzdata==2026.6
 uvicorn==0.55.0
 twifork==2.5.0
 socksio==1.0.0
+trafilatura==2.3.1

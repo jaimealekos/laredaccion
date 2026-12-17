@@ -238,9 +238,14 @@ test("monitorUpdatedMarkup añade el aviso de desconexión", () => {
 
 test("aiKindLabel traduce los tipos conocidos y deja los demás", () => {
   assert.equal(aiKindLabel("tag"), "Etiquetado");
-  assert.equal(aiKindLabel("embed"), "Vectores");
+  assert.equal(aiKindLabel("embed"), "Vectores de artículos");
   assert.equal(aiKindLabel("cluster"), "Agrupado");
-  assert.equal(aiKindLabel("digest"), "Resumen");
+  assert.equal(aiKindLabel("merge"), "Fusión de duplicados");
+  assert.equal(aiKindLabel("view_match"), "Vistas: emparejamiento");
+  assert.equal(aiKindLabel("view_embed"), "Vistas: creación");
+  assert.equal(aiKindLabel("profile"), "Perfil de interés");
+  assert.equal(aiKindLabel("digest"), "Resumen diario");
+  assert.equal(aiKindLabel("redaccion"), "Redacción propia");
   assert.equal(aiKindLabel("otro"), "otro");
   assert.equal(aiKindLabel(null), "");
 });

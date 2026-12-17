@@ -243,6 +243,7 @@ def test_post_sources_guarda_y_aparece_en_la_lista(tmp_path):
     assert [item["id"] for item in items] == ["nuevo"]
     assert items[0]["origin"] == "panel"
     assert items[0]["rss_urls"] == ["https://nuevo.example/rss"]
+    assert items[0]["wp_json_urls"] == []
     assert items[0]["scrape_home"] is True
 
     repeated = context.admin.post("/api/v1/sources", json=_source_body())
@@ -301,3 +302,24 @@ def test_patch_acepta_name_y_category(tmp_path):
         "/api/v1/sources/nuevo", json={"name": "   "}
     )
     assert empty.status_code == 400
+
+
+def test_post_sources_admite_solo_feed_json_de_wordpress(tmp_path):
+    context = _make(tmp_path)
+    body = {
+        **_source_body("efe"),
+        "rss_urls": [],
+        "wp_json_urls": ["https://efe.com/wp-json/wp/v2/posts"],
+        "scrape_home": False,
+    }
+
+    response = context.admin.post("/api/v1/sources", json=body)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["wp_json_urls"] == [
+        "https://efe.com/wp-json/wp/v2/posts"
+    ]
+    assert response.json()["rss_urls"] == []
+    assert context.admin.get("/api/v1/sources").json()["items"][0][
+        "wp_json_urls"
+    ] == ["https://efe.com/wp-json/wp/v2/posts"]

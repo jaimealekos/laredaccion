@@ -17,6 +17,7 @@ from laredaccion.config import (
     Config,
     ConfigError,
     FetchSettings,
+    RedaccionParams,
     Settings,
 )
 from laredaccion.pipeline import CycleReport, Pipeline
@@ -80,9 +81,9 @@ class FakeAI:
                     for index in indexes
                 ]
             }
-        if kind == "cluster":
+        if kind in ("cluster", "merge"):
             return {"same": []}
-        if kind == "view":
+        if kind in ("view", "view_match"):
             return {"match": [False] * _count_lines(r"(?m)^\d+\. ", user)}
         if kind == "digest":
             return {
@@ -149,7 +150,7 @@ def _sources(ids=_ALL):
 def _config(sources):
     return Config(
         sources=tuple(sources),
-        settings=Settings(),
+        settings=Settings(redaccion=RedaccionParams(activada=False)),
         ai=AISettings(batch_size=40, max_attempts=3),
         data_dir=Path("."),
         frontend_dir=None,

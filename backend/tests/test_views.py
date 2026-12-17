@@ -123,6 +123,7 @@ class FakeAI:
         self._embed_error = embed_error
         self.chat_calls = []
         self.embed_calls = []
+        self.embed_kinds = []
 
     def chat_json(self, kind, system, user, max_tokens=8000):
         self.chat_calls.append(
@@ -134,6 +135,7 @@ class FakeAI:
         return response
 
     def embed(self, kind, texts):
+        self.embed_kinds.append(kind)
         self.embed_calls.append(list(texts))
         if self._embed_error:
             raise AIError("caída simulada")
@@ -221,7 +223,7 @@ def test_coseno_dudoso_confirmado_por_la_ia_guarda_su_historia(conn):
 
     assert matched == 1
     assert len(fake.chat_calls) == 1
-    assert fake.chat_calls[0]["kind"] == "view"
+    assert fake.chat_calls[0]["kind"] == "view_match"
     assert userdata.view_story_ids(conn, view.id) == {story_id}
 
 
@@ -304,6 +306,7 @@ def test_create_view_usa_el_nombre_si_la_descripcion_esta_vacia(conn):
     assert saved[0].name == "China"
     assert saved[0].description == "China"
     assert fake.embed_calls == [[models.QUERY_EMBED_INSTRUCTION + "China. China"]]
+    assert fake.embed_kinds == ["view_embed"]
 
 
 def test_create_view_nombre_repetido_lanza_value_error(conn):

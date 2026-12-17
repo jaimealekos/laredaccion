@@ -114,6 +114,7 @@ class SourceDef:
     rss_urls: tuple[str, ...]
     scrape_home: bool
     selector: str | None
+    wp_json_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ class SourceRow:
     removed: bool = False
     proxy_mode: str = "auto"
     ideology: str | None = None
+    wp_json_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -379,6 +381,68 @@ class Digest:
 
 
 @dataclass(frozen=True)
+class TextBlock:
+    """Bloque de texto extraído de una noticia."""
+
+    kind: str  # parrafo | ladillo | item
+    text: str
+
+
+@dataclass(frozen=True)
+class RedaccionStats:
+    """Resultado de una pasada de redacción propia."""
+
+    generated: int = 0
+    failed: int = 0
+    extracted: int = 0
+
+
+@dataclass(frozen=True)
+class ArticleText:
+    """Texto completo extraído de un artículo para la redacción."""
+
+    article_id: int
+    blocks: tuple[TextBlock, ...]
+    text_hash: str
+    method: str | None
+    warnings: tuple[str, ...]
+    extracted_at: datetime
+    error: str | None
+    headline: str | None = None
+    standfirst: str | None = None
+
+
+@dataclass(frozen=True)
+class RedaccionSource:
+    """Periódico usado como fuente en una redacción propia."""
+
+    source_id: str
+    source_name: str
+
+
+@dataclass(frozen=True)
+class StoryRedaction:
+    """Redacción propia de una historia, generada y cacheada una sola vez."""
+
+    story_id: int
+    state: str  # pendiente | lista | fallida
+    headline: str | None
+    standfirst: str | None
+    paragraphs: tuple[str, ...]
+    model: str | None
+    prompt_hash: str
+    input_hash: str
+    warnings: tuple[str, ...]
+    created_at: datetime | None
+    updated_at: datetime
+    tried_at: datetime | None
+    error: str | None
+    source_count: int = 0
+    lead_source_id: str = ""
+    sources: tuple[RedaccionSource, ...] = ()
+
+
+@dataclass(frozen=True)
 class UsageRecord:
     """Consumo registrado de una llamada al modelo."""
 
@@ -457,6 +521,7 @@ class UsageReport:
     by_provider: tuple[UsageBucket, ...]
     projection: UsageProjection
     month_kinds_by_day: tuple[UsageKindDay, ...] = ()
+    by_kind_today: tuple[UsageBucket, ...] = ()
 
 
 @dataclass(frozen=True)

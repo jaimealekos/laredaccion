@@ -22,6 +22,7 @@ def story(
     settings: Settings | None = None,
     titles: Mapping[int, Sequence[dict]] | None = None,
     ideologies: Mapping[str, str | None] | None = None,
+    redactions: Mapping[int, models.StoryRedaction] | None = None,
 ) -> dict:
     """Historia puntuada tal como la devuelve `GET /stories`."""
     bundle = ranked.bundle
@@ -68,6 +69,25 @@ def story(
             else None
         ),
     }
+    redaction = (redactions or {}).get(bundle.id)
+    if (
+        redaction is not None
+        and redaction.state == "lista"
+        and redaction.headline
+        and redaction.standfirst
+        and redaction.paragraphs
+    ):
+        payload["redaccion"] = {
+            "headline": redaction.headline,
+            "standfirst": redaction.standfirst,
+            "paragraphs": list(redaction.paragraphs),
+            "sources": [
+                {"source_id": source.source_id, "name": source.source_name}
+                for source in redaction.sources
+            ],
+            "created_at": _iso(redaction.created_at),
+            "updated_at": _iso(redaction.updated_at),
+        }
     if settings is not None:
         payload["cadence_min"] = settings.cadence_min
     return payload
