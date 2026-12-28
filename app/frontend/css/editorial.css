@@ -1,0 +1,129 @@
+/* Editorial: cabecera, piezas agrupadas por día y carga de más páginas. */
+
+.editorial-root, .editorial-page { min-width: 0; }
+.editorial-head {
+  padding-bottom: var(--sp-3);
+  border-bottom: 2px solid var(--c-rule);
+}
+.editorial-head h1 {
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.editorial-list { min-width: 0; }
+
+/* Cada día, con su marca de almanaque: el número manda y «Hoy»/«Ayer» van en acento. */
+.editorial-day {
+  min-width: 0;
+  padding-top: var(--sp-4);
+}
+.editorial-day + .editorial-day {
+  margin-top: var(--sp-6);
+  border-top: 2px solid var(--c-rule);
+}
+.editorial-day-head { min-width: 0; font-size: inherit; line-height: 1; }
+.editorial-day-time {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.editorial-day-num {
+  color: var(--c-accent);
+  font-family: var(--font-display, var(--font-serif));
+  font-size: 3.25rem;
+  font-weight: 700;
+  font-variant-numeric: lining-nums;
+  letter-spacing: -0.03em;
+  line-height: 0.9;
+}
+.editorial-day-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.25;
+}
+.editorial-day-rel {
+  color: var(--c-accent);
+  font-family: var(--font-sans);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.editorial-day-week {
+  color: var(--c-text);
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+.editorial-day-week::first-letter { text-transform: uppercase; }
+.editorial-day-month {
+  color: var(--c-text-2);
+  font-family: var(--font-sans);
+  font-size: var(--fs-meta);
+  font-weight: 400;
+}
+.editorial-day-list { min-width: 0; margin-top: var(--sp-3); border-top: 1px solid var(--c-border); }
+
+.editorial-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-1) var(--sp-4);
+  min-width: 0;
+  padding-block: var(--sp-4);
+  border-bottom: 1px solid var(--c-border);
+}
+.editorial-paper {
+  min-width: 0;
+  color: var(--c-accent);
+  font-size: var(--fs-meta);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.editorial-title {
+  min-width: 0;
+  font-family: var(--font-serif);
+  font-size: var(--fs-row);
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.editorial-link {
+  color: var(--c-text);
+  text-decoration: none;
+}
+.editorial-link:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.editorial-link:visited { color: var(--c-visited); }
+.editorial-more-row { margin-top: var(--sp-5); }
+.editorial-more { min-width: 0; }
+
+.editorial-day-list > .editorial-item:last-child { border-bottom: 0; }
+
+@media (min-width: 700px) {
+  .editorial-item {
+    grid-template-columns: minmax(8rem, 0.8fr) minmax(0, 2.6fr);
+    align-items: baseline;
+  }
+}
+
+/* Con sitio, la marca ocupa su columna y acompaña mientras se recorre el día. */
+@media (min-width: 900px) {
+  .editorial-day {
+    display: grid;
+    grid-template-columns: 13rem minmax(0, 1fr);
+    gap: var(--sp-5);
+    align-items: start;
+  }
+  .editorial-day-head {
+    position: sticky;
+    top: var(--sticky-top);
+    padding-top: var(--sp-3);
+  }
+  .editorial-day-num { font-size: 4rem; }
+  .editorial-day-list { margin-top: 0; border-top: 0; }
+}

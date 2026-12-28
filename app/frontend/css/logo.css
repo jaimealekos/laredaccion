@@ -1,0 +1,85 @@
+/* Generado por tools/marca.py: no se edita a mano. Logotipo y su escena, la última lectura antes de imprimir. */
+.logo { display: block; height: 1em; width: auto; overflow: visible; fill: currentColor; }
+.laredaccion-part-tilde { fill: var(--c-accent); }
+.laredaccion-part { transform-box: fill-box; transform-origin: 50% 100%; }
+.laredaccion-part-tilde { transform-origin: 0% 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .logo.is-playing .laredaccion-part-tilde { animation: laredaccion-tilde 4000ms both; }
+  .logo.is-playing .laredaccion-part-c1 { animation: laredaccion-c1 4000ms both; }
+  .logo.is-playing .laredaccion-part-c2 { animation: laredaccion-c2 4000ms both; }
+  .logo.is-playing .laredaccion-part-dot { animation: laredaccion-dot 4000ms both; }
+  .logo.is-playing .laredaccion-part-o { animation: laredaccion-o 4000ms both; }
+  .logo.is-playing .laredaccion-part-n { animation: laredaccion-n 4000ms both; }
+}
+@keyframes laredaccion-tilde {
+  0% { stroke-dashoffset: 0; transform: translate(0px,0px) rotate(0deg) scale(1); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  3.75% { stroke-dashoffset: 0; transform: translate(30px,-70px) rotate(-5deg) scale(0.92); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  10% { stroke-dashoffset: 0; transform: translate(-2689px,-197px) rotate(12deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  16% { stroke-dashoffset: 0; transform: translate(-4848px,-139px) rotate(4deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  18% { stroke-dashoffset: 0; transform: translate(-4838px,-139px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  22% { stroke-dashoffset: 0; transform: translate(-4217px,43px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  23.5% { stroke-dashoffset: 0; transform: translate(-4207px,43px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  27.75% { stroke-dashoffset: 0; transform: translate(-3429px,-139px) rotate(5deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  29.25% { stroke-dashoffset: 0; transform: translate(-3419px,-139px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  33% { stroke-dashoffset: 0; transform: translate(-2821px,43px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  34.5% { stroke-dashoffset: 0; transform: translate(-2811px,43px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  38.5% { stroke-dashoffset: 0; transform: translate(-2150px,-197px) rotate(5deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  39.75% { stroke-dashoffset: 0; transform: translate(-2140px,-197px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  43.5% { stroke-dashoffset: 0; transform: translate(-1730px,43px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  45% { stroke-dashoffset: 0; transform: translate(-1720px,43px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  48% { stroke-dashoffset: 0; transform: translate(-1237px,19px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  49.75% { stroke-dashoffset: 0; transform: translate(-1237px,49px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  51.5% { stroke-dashoffset: 0; transform: translate(-1237px,29px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  54.25% { stroke-dashoffset: 0; transform: translate(-754px,19px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  56% { stroke-dashoffset: 0; transform: translate(-754px,49px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  59.25% { stroke-dashoffset: 0; transform: translate(-754px,19px) rotate(-7deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  62.25% { stroke-dashoffset: 0; transform: translate(-1237px,33px) rotate(-4deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  64% { stroke-dashoffset: 0; transform: translate(-1237px,33px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  66.75% { stroke-dashoffset: 0; transform: translate(-754px,33px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  68.5% { stroke-dashoffset: 0; transform: translate(-754px,33px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  72.25% { stroke-dashoffset: 0; transform: translate(-359px,-200px) rotate(3deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  73.75% { stroke-dashoffset: 0; transform: translate(-359px,-173px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  75.75% { stroke-dashoffset: 0; transform: translate(-359px,-200px) rotate(0deg) scale(0.84); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  80% { stroke-dashoffset: 0; transform: translate(-10px,-142px) rotate(-4deg) scale(0.88); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  84.5% { stroke-dashoffset: 0; transform: translate(0px,-157px) rotate(-8deg) scale(0.92); animation-timing-function: cubic-bezier(.6,0,.9,.55); }
+  88.5% { stroke-dashoffset: 0; transform: translate(0px,14px) rotate(2deg) scale(1.05,.9); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  92.25% { stroke-dashoffset: 0; transform: translate(0px,-8px) rotate(-1deg) scale(.98,1.04); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  96.25% { stroke-dashoffset: 0; transform: translate(0px,0px) rotate(0deg) scale(1); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: translate(0px,0px) rotate(0deg) scale(1); animation-timing-function: linear; }
+}
+@keyframes laredaccion-c1 {
+  0% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  48.5% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  50% { stroke-dashoffset: 0; transform: translate(0px,11px); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  53% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+}
+@keyframes laredaccion-c2 {
+  0% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  54.75% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  56.25% { stroke-dashoffset: 0; transform: translate(0px,11px); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  59.25% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+}
+@keyframes laredaccion-dot {
+  0% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  72.5% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  74% { stroke-dashoffset: 0; transform: translate(0px,22px); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  77% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+}
+@keyframes laredaccion-o {
+  0% { stroke-dashoffset: 0; transform: scale(1,1); animation-timing-function: linear; }
+  88% { stroke-dashoffset: 0; transform: scale(1,1); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  89.5% { stroke-dashoffset: 0; transform: scale(1.014,.97); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  93% { stroke-dashoffset: 0; transform: scale(.996,1.008); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  96.25% { stroke-dashoffset: 0; transform: scale(1,1); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: scale(1,1); animation-timing-function: linear; }
+}
+@keyframes laredaccion-n {
+  0% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  88.5% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: cubic-bezier(.2,.7,.3,1); }
+  90.5% { stroke-dashoffset: 0; transform: translate(0px,6px); animation-timing-function: cubic-bezier(.45,.05,.35,1); }
+  95.5% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+  100% { stroke-dashoffset: 0; transform: translate(0px,0px); animation-timing-function: linear; }
+}

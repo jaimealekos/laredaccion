@@ -1,0 +1,36 @@
+# Propuesta de línea editorial de cada medio, según cómo se les suele situar.
+# No se aplica sola: se usa desde Administración → Periódicos. Los que faltan
+# (agencias, deportivos, económicos y los dudosos) quedan sin asignar.
+lineas:
+  diariored: izquierda
+  elsaltodiario: izquierda
+  ctxt: izquierda
+  publico: izquierda
+  eldiario: izquierda
+  infolibre: izquierda
+  elplural: centroizquierda
+  elpais: centroizquierda
+  cadenaser: centroizquierda
+  huffpost: centroizquierda
+  lasexta: centroizquierda
+  elperiodico: centroizquierda
+  rtve: centro
+  lavanguardia: centro
+  "20minutos": centro
+  elconfidencial: centro
+  elindependiente: centroderecha
+  antena3: centroderecha
+  ondacero: centroderecha
+  elespanol: centroderecha
+  vozpopuli: centroderecha
+  elmundo: centroderecha
+  cope: derecha
+  larazon: derecha
+  abc: derecha
+  theobjective: derecha
+  eldebate: derecha
+  libertaddigital: derecha
+  okdiario: derecha
+  esdiario: derecha
+  periodistadigital: derecha
+  gaceta: derecha

@@ -1,0 +1,101 @@
+# Competiciones de la sección Vídeo. Sin IA: los partidos salen de ESPN, la jornada de
+# openfootball y los resúmenes de YouTube. Contrato: docs/modulos/videos.md.
+#
+# teams: clave = identificador del equipo en ESPN.
+#   name:   nombre que se muestra.
+#   names:  nombres completos con los que lo escriben ESPN, openfootball, DAZN y LaLiga
+#           (se comparan enteros, sin tildes ni mayúsculas).
+#   press:  formas con las que lo citan los titulares (se buscan como palabras dentro del titular).
+#   channel: canal de YouTube del club (sin @), en las competiciones sin `embed`. Sin él, el
+#           resumen se busca solo en el del rival.
+#   featured: true = sus partidos salen los primeros de la jornada y su canal se mira antes.
+# stages: competición por fases: solo cuentan esas etiquetas de ESPN; `round` es el número que las
+#   ordena y `name`, el que se muestra. La que no lleva `round` se reparte en jornadas por fechas.
+# news_exclude: palabras que descartan una crónica (además de las comunes a todas).
+# Cada verano: añadir los ascendidos y los clasificados para la Champions. Un equipo que
+#   falte aquí sale con el nombre de ESPN y sin vídeo (con `stages`, su partido no sale), y el ciclo lo avisa.
+competitions:
+  - id: laliga
+    name: La Liga
+    espn: esp.1
+    first_month: 8
+    news_exclude: [champions]
+    rounds_url: https://raw.githubusercontent.com/openfootball/football.json/master/{season}/es.1.json
+    embed:
+      handle: DAZNES
+      label: DAZN
+      suffix: Highlights LALIGA EA SPORTS
+    link:
+      handle: LaLiga
+      label: LALIGA
+      suffix: RESUMEN LALIGA EA SPORTS
+      playlist: RESÚMENES J{round} | LALIGA EA SPORTS {season}
+    teams:
+      "96": {name: Alavés, names: [Alavés, Deportivo Alavés], press: [Alavés]}
+      "93": {name: Athletic, names: [Athletic Club, Athletic], press: [Athletic]}
+      "1068": {name: Atlético, names: [Atlético Madrid, Atlético de Madrid, Club Atlético de Madrid], press: [Atlético, Atleti]}
+      "83": {name: Barcelona, names: [Barcelona, FC Barcelona], press: [Barcelona, Barça]}
+      "244": {name: Betis, names: [Real Betis, Real Betis Balompié], press: [Betis]}
+      "85": {name: Celta, names: [Celta Vigo, Celta, RC Celta, RC Celta de Vigo], press: [Celta]}
+      "90": {name: Deportivo, names: [Deportivo, RC Deportivo, RC Deportivo La Coruña, Deportivo La Coruña], press: [Deportivo, Dépor]}
+      "3751": {name: Elche, names: [Elche, Elche CF], press: [Elche]}
+      "88": {name: Espanyol, names: [Espanyol, RCD Espanyol, RCD Espanyol de Barcelona], press: [Espanyol]}
+      "2922": {name: Getafe, names: [Getafe, Getafe CF], press: [Getafe, Geta]}
+      "1538": {name: Levante, names: [Levante, Levante UD], press: [Levante]}
+      "99": {name: Málaga, names: [Málaga, Málaga CF], press: [Málaga]}
+      "97": {name: Osasuna, names: [Osasuna, CA Osasuna], press: [Osasuna]}
+      "87": {name: Racing, names: [Racing Santander, R. Racing Club, Real Racing Club de Santander, Racing Club], press: [Racing]}
+      "101": {name: Rayo, names: [Rayo Vallecano, Rayo Vallecano de Madrid], press: [Rayo]}
+      "86": {name: Real Madrid, names: [Real Madrid, Real Madrid CF], press: [Real Madrid, Madrid]}
+      "89": {name: Real Sociedad, names: [Real Sociedad, Real Sociedad de Fútbol], press: [Real Sociedad, La Real]}
+      "243": {name: Sevilla, names: [Sevilla, Sevilla FC], press: [Sevilla]}
+      "94": {name: Valencia, names: [Valencia, Valencia CF], press: [Valencia]}
+      "102": {name: Villarreal, names: [Villarreal, Villarreal CF], press: [Villarreal]}
+  - id: champions
+    name: Champions League
+    espn: uefa.champions
+    first_month: 9
+    stages:
+      - {slug: league-phase}
+      - {slug: knockout-round-playoffs, round: 9, name: Repesca}
+      - {slug: round-of-16, round: 10, name: Octavos}
+      - {slug: quarterfinals, round: 11, name: Cuartos}
+      - {slug: semifinals, round: 12, name: Semifinales}
+      - {slug: final, round: 13, name: Final}
+    teams:
+      "86": {name: Real Madrid, names: [Real Madrid], press: [Real Madrid, Madrid], channel: realmadrid, featured: true}
+      "83": {name: Barcelona, names: [Barcelona, FC Barcelona, Barça], press: [Barcelona, Barça], channel: FCBarcelona, featured: true}
+      "1068": {name: Atlético, names: [Atlético Madrid, Atlético de Madrid, Atlético, Atleti], press: [Atlético, Atleti], channel: atleticodemadrid, featured: true}
+      "102": {name: Villarreal, names: [Villarreal, Villarreal CF], press: [Villarreal], channel: VillarrealCF, featured: true}
+      "244": {name: Betis, names: [Real Betis, Betis], press: [Betis], channel: realbetis, featured: true}
+      "887": {name: AEK Atenas, names: [AEK Athens, AEK Atenas, AEK, АЕК], press: [AEK]}
+      "359": {name: Arsenal, names: [Arsenal, Arsenal FC], press: [Arsenal], channel: arsenal}
+      "362": {name: Aston Villa, names: [Aston Villa, Villa], press: [Aston Villa], channel: avfcofficial}
+      "132": {name: Bayern, names: [Bayern Munich, Bayern, FC Bayern], press: [Bayern], channel: fcbayern}
+      "2980": {name: Bodø/Glimt, names: [Bodo/Glimt, Bodø/Glimt, Bodo, BodøGlimt], press: [Bodo, Bodø, Bodo/Glimt]}
+      "124": {name: Dortmund, names: [Borussia Dortmund, Dortmund, BVB], press: [Dortmund, Borussia]}
+      "570": {name: Brujas, names: [Club Brugge, Brugge, Club Brujas, Brujas], press: [Brujas], channel: ClubBrugge}
+      "2572": {name: Como, names: [Como, Como 1907], press: [Como 1907, el Como, al Como]}
+      "142": {name: Feyenoord, names: [Feyenoord Rotterdam, Feyenoord], press: [Feyenoord], channel: feyenoord}
+      "436": {name: Fenerbahçe, names: [Fenerbahce, Фенербахче], press: [Fenerbahce], channel: fenerbahce}
+      "432": {name: Galatasaray, names: [Galatasaray], press: [Galatasaray], channel: Galatasaray}
+      "110": {name: Inter, names: [Internazionale, Inter, Інтер], press: [Inter], channel: Inter}
+      "4411": {name: LASK, names: [LASK Linz, LASK], press: [LASK]}
+      "175": {name: Lens, names: [Lens, RC Lens], press: [Lens]}
+      "166": {name: Lille, names: [Lille, LOSC, LOSC Lille], press: [Lille], channel: LOSC}
+      "364": {name: Liverpool, names: [Liverpool], press: [Liverpool], channel: LiverpoolFC}
+      "382": {name: Manchester City, names: [Manchester City, Man City], press: [Manchester City, City], channel: mancity}
+      "360": {name: Manchester United, names: [Manchester United, Man Utd, Man United], press: [Manchester United, United], channel: manutd}
+      "114": {name: Nápoles, names: [Napoli, SSC Napoli, Nápoles], press: [Nápoles, Napoli], channel: sscnapoli}
+      "437": {name: Oporto, names: [FC Porto, Porto, Oporto], press: [Oporto, Porto]}
+      "160": {name: PSG, names: [Paris Saint-Germain, PSG, Paris], press: [PSG, Paris Saint-Germain], channel: PSG}
+      "148": {name: PSV, names: [PSV Eindhoven, PSV, ПСВ], press: [PSV], channel: PSV}
+      "11420": {name: RB Leipzig, names: [RB Leipzig, Leipzig], press: [Leipzig], channel: RBLeipzig}
+      "104": {name: Roma, names: [AS Roma, Roma], press: [Roma], channel: ASRoma}
+      "21922": {name: Sabah, names: [Sabah FK, Sabah, Sabah FC], press: [Sabah]}
+      "493": {name: Shakhtar, names: [Shakhtar Donetsk, Shakhtar, Шахтар], press: [Shakhtar], channel: FCShakhtar}
+      "494": {name: Slavia Praga, names: [Slavia Prague, Slavia Praha, Slavia Praga, Slavia], press: [Slavia]}
+      "521": {name: Slovan, names: [Slovan Bratislava, Slovan, Bratislava], press: [Slovan], channel: skslovanbratislava}
+      "2250": {name: Sporting, names: [Sporting CP, Sporting, Спортінг], press: [Sporting de Portugal, Sporting CP, Sporting de Lisboa, Sporting], channel: SportingCP}
+      "134": {name: Stuttgart, names: [VfB Stuttgart, Stuttgart, Stoccarda], press: [Stuttgart]}
+      "510": {name: Viking, names: [Viking FK, Viking], press: [Viking]}

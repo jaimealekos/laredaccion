@@ -1,0 +1,391 @@
+/* Opinión: temas, barra de posturas, viñetas y visor. */
+
+:root {
+  --opinion-favor: #1B6A74;
+  --opinion-matiz: #6B665E;
+  --opinion-contra: #96500A;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --opinion-favor: #6FC3CD;
+    --opinion-matiz: #A8A399;
+    --opinion-contra: #EBA65C;
+  }
+}
+
+.opinion-root, .opinion-page { min-width: 0; }
+.opinion-head { padding-bottom: var(--sp-3); border-bottom: 2px solid var(--c-rule); }
+.opinion-head h1 {
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+/* Temas en píldoras: varias líneas, sin desplazamiento horizontal. */
+.opinion-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  min-width: 0;
+}
+.opinion-topic {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--c-text);
+  cursor: pointer;
+  font-size: var(--fs-ui);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.opinion-topic:hover { border-color: var(--c-border-strong); }
+.opinion-topic span { color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+.opinion-topic[aria-pressed="true"] {
+  background: var(--c-inverse-bg);
+  border-color: var(--c-inverse-bg);
+  color: var(--c-inverse-text);
+}
+.opinion-topic[aria-pressed="true"] span { color: inherit; opacity: .72; }
+
+/* Tema abierto. */
+.opinion-stage { min-width: 0; padding-top: var(--sp-6); scroll-margin-top: 56px; }
+.opinion-count { color: var(--c-text-2); font-size: var(--fs-meta); }
+.opinion-topic-title {
+  max-width: 22ch;
+  margin-top: var(--sp-2);
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 1.1rem + 2.8vw, 3.25rem);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  outline: 0;
+}
+
+/* Colores de postura: siempre acompañados de texto. */
+.opinion-yes { --side: var(--opinion-favor); }
+.opinion-unclear { --side: var(--opinion-matiz); }
+.opinion-no { --side: var(--opinion-contra); }
+.opinion-plain { --side: var(--c-rule); }
+
+/* Barra de posturas: una raya por columna, a todo el ancho. */
+.opinion-tally-box { margin-top: var(--sp-6); min-width: 0; }
+.opinion-tally { display: flex; gap: var(--sp-3); width: 100%; min-width: 0; }
+.opinion-group { flex: 1 1 0; min-width: 0; }
+.opinion-marks { display: flex; width: 100%; height: 48px; min-width: 0; overflow: hidden; }
+.opinion-mark { flex: 1 1 0; min-width: 0; padding-inline: 1px; }
+.opinion-mark::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--side);
+  transform-origin: bottom;
+  transition: transform var(--t-fast);
+}
+.opinion-mark:hover::before { transform: scaleY(1.2); }
+.opinion-group-label {
+  display: block;
+  margin-top: var(--sp-2);
+  color: var(--side);
+  font-size: var(--fs-meta);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.opinion-group-label b { font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.opinion-tally-note {
+  min-height: 1.4em;
+  margin-top: var(--sp-2);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+/* Listas por postura. */
+.opinion-sides { display: grid; gap: var(--sp-6); margin-top: var(--sp-5); min-width: 0; }
+.opinion-sides > *, .opinion-angles > *, .opinion-next-grid > * { min-width: 0; }
+.opinion-side { min-width: 0; }
+.opinion-side h3 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 3px solid var(--side);
+  color: var(--side);
+  font-size: var(--fs-ui);
+  overflow-wrap: anywhere;
+}
+.opinion-side-count { font-variant-numeric: tabular-nums; }
+.opinion-list { list-style: none; }
+.opinion-piece {
+  min-width: 0;
+  padding-block: var(--sp-3);
+  border-bottom: 1px solid var(--c-border);
+  break-inside: avoid;
+}
+.opinion-piece .opinion-link { display: block; margin-top: var(--sp-1); font-size: 1.125rem; }
+.opinion-piece.is-lead .opinion-link { font-size: 1.375rem; line-height: 1.16; }
+.opinion-by {
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.opinion-by b { color: var(--c-text); font-weight: 650; }
+.opinion-by span::before { content: "en "; }
+.opinion-link {
+  color: var(--c-text);
+  font-family: var(--font-serif);
+  font-size: inherit;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.opinion-link:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.opinion-link:visited { color: var(--c-visited); }
+.opinion-summary {
+  margin-top: var(--sp-2);
+  color: var(--c-text-2);
+  font-family: var(--font-serif);
+  font-size: var(--fs-sum);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.opinion-more {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.opinion-more:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Tema sin barra: destacada con foto y las demás al lado. */
+.opinion-angles { display: grid; gap: var(--sp-6); margin-top: var(--sp-5); min-width: 0; }
+.opinion-first .opinion-ph { aspect-ratio: 16 / 10; margin-bottom: var(--sp-3); }
+.opinion-first .opinion-link {
+  display: block;
+  margin-block: var(--sp-1) var(--sp-2);
+  font-size: 1.75rem;
+  line-height: 1.12;
+}
+.opinion-plain .opinion-list { border-top: 1px solid var(--c-border); }
+.opinion-ph { overflow: hidden; background: var(--c-surface-2); }
+.opinion-ph img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+/* Secciones inferiores. */
+.opinion-cartoons, .opinion-next, .opinion-loose {
+  min-width: 0;
+  margin-top: var(--sp-7);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--c-rule);
+}
+.opinion-cartoons h2, .opinion-next h2, .opinion-loose h2 {
+  font-family: var(--font-serif);
+  font-size: clamp(1.375rem, 1.15rem + 1vw, 1.875rem);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+/* Viñetas. */
+.opinion-toons { display: grid; gap: var(--sp-4); margin-top: var(--sp-3); }
+.opinion-toon { min-width: 0; }
+.opinion-toon-button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.opinion-toon-ph { display: block; aspect-ratio: 16 / 10; }
+.opinion-toon-ph img { object-fit: cover; object-position: top; }
+.opinion-toon .opinion-link { display: block; margin-top: var(--sp-2); font-size: 1.0625rem; }
+
+/* También se discute. */
+.opinion-next-grid { display: grid; gap: var(--sp-6); margin-top: var(--sp-4); }
+.opinion-next-card { min-width: 0; }
+.opinion-next-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-text);
+  cursor: pointer;
+  font-family: var(--font-serif);
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: left;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.opinion-next-open:hover { color: var(--c-accent); }
+.opinion-next-voices { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.opinion-voice .opinion-link { display: block; font-size: 1.0625rem; }
+
+/* Por libre. */
+.opinion-loose-list { columns: 1; list-style: none; margin-top: var(--sp-4); }
+.opinion-loose-list li {
+  min-width: 0;
+  padding-bottom: var(--sp-4);
+  break-inside: avoid;
+}
+.opinion-loose-list .opinion-link { font-size: 1.125rem; }
+
+/* Cómo se ordena esta página. */
+.opinion-order {
+  margin-top: var(--sp-7);
+  border-top: 1px solid var(--c-border);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+}
+.opinion-order summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+.opinion-order p { max-width: 70ch; line-height: 1.55; overflow-wrap: anywhere; }
+
+/* Visor de viñetas. */
+.opinion-viewer {
+  width: auto;
+  max-width: 92vw;
+  max-height: 96vh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #FAF9F6;
+  overflow: visible;
+}
+.opinion-viewer::backdrop { background: rgba(10, 10, 9, .82); animation: opinion-viewer-fade 180ms ease; }
+.opinion-viewer[open] { animation: opinion-viewer-fade 180ms ease; }
+.opinion-viewer-figure { display: grid; gap: var(--sp-3); justify-items: center; margin: 0; }
+.opinion-viewer-image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 92vw;
+  max-height: 84vh;
+  object-fit: contain;
+  cursor: zoom-out;
+}
+.opinion-viewer-caption {
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  max-width: 70ch;
+  text-align: center;
+  font-size: var(--fs-meta);
+}
+.opinion-viewer-author { font-family: var(--font-serif); font-size: 1rem; font-style: italic; }
+.opinion-viewer-source { color: rgba(250, 249, 246, .8); }
+.opinion-viewer-link { color: inherit; text-underline-offset: 3px; overflow-wrap: anywhere; }
+@keyframes opinion-viewer-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+html:has(.opinion-viewer[open]) { overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .opinion-viewer,
+  .opinion-viewer::backdrop,
+  .opinion-mark::before { animation: none; transition: none; }
+}
+
+/* Lista de siempre, cuando la API no trae `page`. */
+.opinion-legacy { margin-top: var(--sp-5); }
+.opinion-legacy-item {
+  padding-block: var(--sp-4);
+  border-top: 1px solid var(--c-border);
+  break-inside: avoid;
+}
+.opinion-legacy-item:first-child { border-top: 0; padding-top: 0; }
+.opinion-legacy-signature {
+  margin-bottom: var(--sp-1);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.opinion-legacy-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-row);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.opinion-legacy-title .opinion-link { font-size: inherit; }
+.opinion-legacy-meta {
+  margin-top: var(--sp-1);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+}
+.opinion-legacy-summary {
+  margin-top: var(--sp-2);
+  color: var(--c-text-2);
+  font-family: var(--font-serif);
+  font-size: var(--fs-sum);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Administración → Opinión. */
+.opinion-admin .section-head { align-items: center; }
+.opinion-admin-topic {
+  margin-top: var(--sp-6);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--c-border);
+}
+.opinion-admin-topic .section-head { margin-bottom: var(--sp-2); }
+.opinion-admin-topic .section-head h3 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.opinion-admin-topic .section-head .switch { margin-left: auto; }
+.opinion-admin-topic .section-desc { margin-bottom: var(--sp-3); }
+.source-row.opinion-admin-row {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "id" "stance";
+  gap: var(--sp-2) var(--sp-4);
+}
+.opinion-admin-row .source-id { grid-area: id; }
+.opinion-admin-stance { grid-area: stance; display: grid; gap: 2px; min-width: 0; }
+.opinion-admin-stance .switch-text { display: block; color: var(--c-text-2); font-size: var(--fs-help); }
+.opinion-admin-stance select { min-width: 0; }
+@media (min-width: 600px) {
+  .source-row.opinion-admin-row {
+    grid-template-columns: minmax(0, 1fr) minmax(11rem, 12rem);
+    grid-template-areas: "id stance";
+    align-items: center;
+  }
+}
+
+@media (min-width: 600px) {
+  .opinion-toons { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .opinion-loose-list { columns: 2; column-gap: var(--sp-6); }
+}
+@media (min-width: 700px) {
+  .opinion-next-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 900px) {
+  .opinion-sides { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .opinion-angles { grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr); }
+  .opinion-plain .opinion-list { columns: 2; column-gap: var(--sp-5); }
+  .opinion-marks { height: 64px; }
+  .opinion-loose-list { columns: 3; }
+}

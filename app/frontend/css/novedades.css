@@ -1,0 +1,295 @@
+/* Novedades de portada, termómetro, líneas propuestas y «Tu criterio». */
+
+/* ---------- 1. «Qué ha cambiado» ---------- */
+
+.story-change {
+  margin-top: var(--sp-2);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--c-text);
+  overflow-wrap: anywhere;
+}
+.change-label { font-weight: 700; }
+.change-turn .change-label { color: var(--c-accent); }
+.change-rise { color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+.change-rise .change-label { color: var(--c-text); font-weight: 600; }
+.opening .story-change { margin-top: var(--sp-3); font-size: var(--fs-ui); }
+
+/* ---------- 2. «Lo que casi nadie cuenta» ---------- */
+
+.outlook {
+  grid-column: 1 / -1;
+  container-type: inline-size;
+  min-width: 0;
+  padding-block: var(--sp-4) var(--sp-5);
+  border-block: 1px solid var(--c-rule);
+}
+.outlook-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.005em;
+}
+.outlook-note {
+  margin-top: var(--sp-1);
+  color: var(--c-text-2);
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  font-style: italic;
+  line-height: 1.4;
+}
+.outlook-list { margin-top: var(--sp-4); list-style: none; }
+.outlook-item {
+  min-width: 0;
+  padding-block: var(--sp-3);
+  border-top: 1px solid var(--c-border);
+}
+.outlook-item:last-child { padding-bottom: 0; }
+.outlook-source {
+  color: var(--c-accent);
+  font-size: var(--fs-ui);
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.outlook-headline {
+  margin-top: var(--sp-1);
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+/* El enlace ocupa toda la noticia: zona de acierto de más de 44 px sin repetir enlaces. */
+.outlook-item > article { position: relative; }
+.outlook-headline a::after { content: ""; position: absolute; inset: 0; }
+.outlook-headline a { color: var(--c-text); text-decoration: none; }
+.outlook-headline a:visited { color: var(--c-visited); }
+.outlook-headline a:active { color: var(--c-accent); }
+.outlook-time {
+  display: block;
+  margin-top: var(--sp-2);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+}
+@media (hover: hover) {
+  .outlook-headline a:hover {
+    color: var(--c-title-hover);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+}
+/* Con sitio de verdad (no según la ventana: el panel de Periódicos estrecha la portada), en columnas. */
+@container (min-width: 840px) {
+  .outlook-list {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    column-gap: var(--sp-5);
+  }
+  .outlook-item { padding-block: 0; border-top: 0; }
+  .outlook-item + .outlook-item { padding-left: var(--sp-5); border-left: 1px solid var(--c-border); }
+}
+
+/* ---------- 3. Termómetro ---------- */
+
+.thermo-root { min-width: 0; }
+.thermo-head { padding-bottom: var(--sp-3); border-bottom: 2px solid var(--c-rule); }
+.thermo-head h1 {
+  font-family: var(--font-serif);
+  font-size: clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.thermo-intro {
+  max-width: 62ch;
+  margin-top: var(--sp-4);
+  font-family: var(--font-serif);
+  font-size: var(--fs-lead-sum);
+  line-height: 1.5;
+  color: var(--c-text-2);
+}
+.thermo-sides { display: grid; gap: var(--sp-7) var(--sp-7); margin-top: var(--sp-6); min-width: 0; }
+.thermo-side { min-width: 0; }
+.thermo-side h2 {
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--c-rule);
+  font-family: var(--font-serif);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+  line-height: 1.25;
+}
+.thermo-list { list-style: none; }
+.thermo-item { padding-block: var(--sp-4); border-bottom: 1px solid var(--c-border); }
+.thermo-title {
+  font-family: var(--font-serif);
+  font-size: var(--fs-row);
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.thermo-item > article { position: relative; }
+.thermo-title a::after { content: ""; position: absolute; inset: 0; }
+.thermo-title a { color: var(--c-text); text-decoration: none; }
+.thermo-title a:visited { color: var(--c-visited); }
+.thermo-title a:active { color: var(--c-accent); }
+.thermo-blocks { margin-top: var(--sp-3); list-style: none; }
+.thermo-block {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr) 8.5rem;
+  align-items: center;
+  column-gap: var(--sp-3);
+  min-height: 24px;
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  line-height: 1.4;
+}
+.thermo-bar { height: 8px; border: 1px solid var(--c-border-strong); }
+.thermo-fill { display: block; height: 100%; background: var(--c-border-strong); }
+.thermo-value { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.thermo-block.is-main { color: var(--c-text); font-weight: 600; }
+.thermo-block.is-main .thermo-bar { height: 12px; border-color: var(--c-rule); }
+.thermo-block.is-main .thermo-fill { background: var(--c-rule); }
+.thermo-none { padding-block: var(--sp-4); color: var(--c-text-2); font-size: var(--fs-ui); }
+.thermo-method {
+  max-width: 72ch;
+  margin-top: var(--sp-6);
+  color: var(--c-text-2);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+@media (hover: hover) {
+  .thermo-title a:hover {
+    color: var(--c-title-hover);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+}
+@media (min-width: 1024px) {
+  .thermo-sides { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---------- 4. Líneas propuestas ---------- */
+
+.proposal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3) var(--sp-4);
+  margin-top: var(--sp-6);
+  padding-block: var(--sp-4);
+  border-top: 1px solid var(--c-border);
+}
+.proposal-text { flex: 1 1 18rem; font-size: var(--fs-ui); line-height: 1.45; }
+#proposal-dialog .section-desc { margin-top: calc(-1 * var(--sp-2)); }
+.proposal-scroll {
+  max-height: min(50vh, 24rem);
+  margin-top: var(--sp-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--c-border);
+}
+.proposal-list { margin: 0; }
+.proposal-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: 10px var(--sp-1);
+  font-size: var(--fs-ui);
+  line-height: 1.35;
+}
+.proposal-row + .proposal-row { border-top: 1px solid var(--c-border); }
+.proposal-row dt { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.proposal-row dd { flex: none; margin: 0; color: var(--c-text-2); }
+@media (max-width: 599px) {
+  .proposal .btn { width: 100%; }
+  #proposal-dialog .dialog-actions { flex-direction: column-reverse; }
+}
+
+/* ---------- 5. Tu criterio ---------- */
+
+.criteria-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-4); }
+.criteria-count { flex: none; color: var(--c-text-2); font-size: var(--fs-ui); font-variant-numeric: tabular-nums; }
+.criteria-track { height: 4px; margin-top: var(--sp-2); background: var(--c-surface-3); }
+.criteria-fill { display: block; height: 100%; background: var(--c-rule); }
+.criteria-duel { margin-top: var(--sp-4); scroll-margin-top: calc(var(--tabs-h) + var(--sp-2)); }
+.admin-content .criteria-question {
+  margin-top: 0;
+  font-family: var(--font-serif);
+  font-size: var(--fs-h2);
+  font-weight: 700;
+  line-height: 1.25;
+}
+.criteria-pair { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.criteria-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: 176px;
+  padding: var(--sp-4);
+  border: 1px solid var(--c-field-border);
+  border-radius: var(--radius-ctl);
+  background: var(--c-surface);
+  color: var(--c-text);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--t-fast), border-color var(--t-fast);
+}
+.criteria-title {
+  font-family: var(--font-serif);
+  font-size: 1.1875rem;
+  font-weight: 700;
+  line-height: 1.22;
+  overflow-wrap: anywhere;
+}
+.criteria-standfirst {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--c-text) 82%, var(--c-bg));
+  font-family: var(--font-serif);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+.criteria-choice:active { background: var(--c-surface-3); border-color: var(--c-rule); }
+.criteria-choice:disabled { opacity: .45; cursor: not-allowed; }
+.criteria-same { margin-top: var(--sp-3); touch-action: manipulation; }
+.criteria-keys { display: none; }
+.criteria-help { margin-top: var(--sp-4); max-width: 62ch; }
+.criteria-retry { margin-top: var(--sp-3); }
+.criteria-result {
+  margin-top: var(--sp-5);
+  padding-block: var(--sp-4);
+  border-block: 1px solid var(--c-rule);
+}
+.admin-content .criteria-result h3 { margin-top: 0; font-size: var(--fs-h2); }
+.criteria-result p { max-width: 62ch; margin-top: var(--sp-2); font-size: var(--fs-ui); line-height: 1.5; }
+.criteria-weights { display: grid; grid-template-columns: repeat(2, minmax(0, 13rem)); gap: var(--sp-5); margin: var(--sp-4) 0 0; }
+.criteria-weights dt { color: var(--c-text-2); font-size: var(--fs-meta); }
+.criteria-weights dd { margin: 2px 0 0; font-size: var(--fs-stat); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.criteria-weights small { display: block; margin-top: 2px; color: var(--c-text-2); font-size: var(--fs-meta); font-weight: 400; line-height: 1.4; }
+.criteria-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: var(--sp-4); }
+@media (hover: hover) {
+  .criteria-choice:not(:disabled):hover { background: var(--c-surface-2); border-color: var(--c-field-border-hover); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .criteria-keys { display: block; margin-top: var(--sp-2); color: var(--c-text-2); font-size: var(--fs-meta); text-align: center; }
+}
+@media (min-width: 600px) {
+  .criteria-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+  .criteria-choice { min-height: 264px; padding: var(--sp-5); }
+  .criteria-title { font-size: 1.375rem; }
+  .criteria-standfirst { -webkit-line-clamp: 5; font-size: 1rem; line-height: 1.5; }
+}
+@media (prefers-reduced-motion: reduce) { .criteria-choice { transition: none; } }

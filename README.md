@@ -1,8 +1,24 @@
-# La Redacción
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img alt="La Redacción" src="docs/assets/wordmark.svg" width="482">
+  </picture>
+</h1>
+
+<p align="center">
+  <a href="docs/CHANGELOG.md"><img alt="Versión" src="https://img.shields.io/github/v/tag/jaimealekos/laredaccion?label=versi%C3%B3n"></a>
+  <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/licencia-MIT-green"></a>
+  <img alt="Plataforma: Docker" src="https://img.shields.io/badge/plataforma-Docker-lightgrey">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-47848f">
+</p>
+
+<p align="center"><strong><!-- SINOPSIS_PROGRAMA -->Todas las portadas de la prensa en una sola página<!-- /SINOPSIS_PROGRAMA --></strong></p>
+
+<p align="center"><!-- DESARROLLO_PROGRAMA -->Lee las portadas de los periódicos elegidos<br>y junta en una sola noticia lo&nbsp;que&nbsp;todos&nbsp;cuentan<br><br>Una IA reescribe el titular con los hechos y sin reclamo;<br>al lado queda cómo lo titula&nbsp;cada&nbsp;medio<br><br>Ordena por importancia y resume el día y&nbsp;la&nbsp;semana<br><br>Se instala con&nbsp;Docker<!-- /DESARROLLO_PROGRAMA --></p>
 
 <div align="justify">
 
-**Todas las portadas de la prensa en una sola página.** La Redacción lee cada pocos minutos las
+La Redacción lee cada pocos minutos las
 portadas de los periódicos que elijas y junta en una sola noticia lo que todos cuentan. La IA
 reescribe cada titular a partir de los de todos los medios: quita el clickbait, deja los hechos y
 te enseña también cómo lo titula cada medio. Ordena la portada según lo que te interesa. Es software
@@ -10,14 +26,14 @@ libre y se instala en tu propio equipo o servidor con Docker.
 
 </div>
 
-![Portada de La Redacción](docs/capturas/portada.png)
+![Portada de La Redacción](docs/screenshots/01-front-page.png)
 
 <div align="justify">
 
 ## Qué hace, paso a paso
 
 1. **Recoge las portadas.** Cada 30 minutos (lo eliges tú) lee la portada y los RSS de cada
-   periódico: titular, entradilla, imagen, autor y posición en la portada. Trae 23 medios españoles de
+   periódico: titular, entradilla, imagen, autor y posición en la portada. Trae 43 medios españoles de
    serie, y puedes añadir cualquier otro escribiendo su dirección: el programa descubre solo cómo
    leerlo, sin programar nada.
 2. **Entiende cada titular.** Un modelo de IA etiqueta cada titular nuevo (tema, tipo de pieza, ámbito y
@@ -32,29 +48,29 @@ libre y se instala en tu propio equipo o servidor con Docker.
    mantiene el titular reescrito a partir de los titulares de todos los medios.
 5. **Mide la importancia.** Una historia que abre cinco portadas pesa más que una que solo da un
    medio en un rincón.
-6. **Aprende lo que te interesa sin preguntarte.** Se fija en qué miras, qué abres y cuánto tiempo
-   lees. No hay botones de «me gusta».
-7. **Ordena y lo explica.** Cada historia dice en su ficha por qué está donde está: interés, peso en
-   las portadas y frescura. Los pesos los ajustas tú.
-8. **Te resume el día y la semana.** Un resumen diario y otro semanal con lo más importante, escritos
+6. **Ordena por importancia.** Cuenta qué medios llevan la noticia en portada ahora mismo y en qué
+   puesto, y lo combina con una nota de trascendencia que pone la IA. Los pesos los ajustas tú.
+7. **Te resume el día y la semana.** Un resumen diario y otro semanal con lo más importante, escritos
    por la IA a partir de las historias mejor situadas. Los dos se pueden publicar en X.
 
-**El resultado:** una sola portada con lo que importa hoy, sin repeticiones y en tu orden. Además:
+Además:
 
 - **Redacción propia, titular reescrito y ficha completa.** El titular y la entradilla de portada
   abren la historia; dentro está el cuerpo redactado y, debajo, todos los medios con su orden
   temporal, sus titulares originales y los enlaces.
 - **Comparar titulares.** Ves cómo lo cuenta cada medio, uno al lado del otro, y qué medios lo dan y
   cuáles no.
-- **Vistas a tu medida.** Escribe «Vivienda y alquiler en Madrid» y tienes una sección que se llena
-  sola. Además vienen «Portada», «Para mí» y «Deportes».
-- **Opinión** aparte, con las columnas de cada medio, ordenadas por relevancia. Los artículos de
+- **Deportes** aparte, con su propia portada.
+- **Opinión** aparte: temas con sus columnas (y una barra de posturas si hay dos bandos claros) y viñetas.
+  **Editorial** reúne todos los editoriales identificados en las descargas de los periódicos. Los artículos de
   opinión no salen en la portada.
-- **Búsqueda, archivo y ranking de medios** (noticias y titulares cambiados por semana o mes).
+- **La Liga y la Champions**, dentro de Deportes: los resúmenes en vídeo por jornada y por equipo, con goles, clasificación y crónicas de la
+  prensa. Sin IA: partidos de ESPN y vídeos de YouTube, que no se cargan hasta que los pulsas.
+- **Búsqueda y archivo** de portadas.
 - **La portada de cada periódico** tal como la tiene ahora mismo.
 - **Icono propio e instalación como app web.** Se añade a la pantalla de inicio en iPhone/iPad o Android con su icono; en la portada, lo no leído lleva un filete rojo fino discontinuo y las noticias abiertas quedan en un gris sutil.
 - **API pública y RSS** de solo lectura, con clave, filtrables por fecha y palabra.
-- **Varias cuentas.** Cada persona tiene su perfil, sus vistas y sus periódicos. El administrador
+- **Varias cuentas.** Cada persona tiene sus periódicos y sus pesos. El administrador
   invita a las demás por correo. Cada cuenta ordena sus periódicos por categoría; ese orden decide
   qué titular abre cada historia.
 - **Bot de X opcional.** Publica en X lo que se encola y, si se activa, el resumen diario y el
@@ -71,11 +87,10 @@ siquiera menciona.
 información: el verbo que elige cada uno, a quién pone de sujeto, qué cifra destaca.
 
 **La importancia la marca el conjunto.** Si muchas redacciones independientes llevan una noticia
-arriba, es la noticia del día. Si solo la da una, eso también dice algo.
+arriba, es la noticia del día.
 
-**Lo que te interesa no tapa lo que importa.** El orden mezcla tu interés con el peso en las
-portadas. Así no te quedas solo con tus temas, y una noticia grande te llega aunque nunca abras esa
-sección. El programa no busca que pases más rato en él.
+**La portada es la misma para todos los temas.** El orden sale del peso en las portadas y de la
+frescura, no de lo que has leído antes. El programa no te sigue ni busca que pases más rato en él.
 
 **La IA reescribe sin inventar.** Lee los titulares y, en las historias de portada, el texto de
 varias fuentes, y escribe un titular, una entradilla y un cuerpo limpios, fácticos y sin clickbait;
@@ -83,23 +98,23 @@ no añade cifras ni nombres que no estén en los originales y comprueba por cód
 cifras o citas inventadas. La portada no te manda a un periódico concreto: te cuenta el hecho y te
 deja elegir dónde leerlo, con todos los medios y enlaces a un clic.
 
-**Es tuyo.** Corre en tu equipo, la fórmula está a la vista y nadie más sabe qué lees.
+Corre en tu equipo, la fórmula está a la vista y nadie más sabe qué lees.
 
 ## Capturas
 
 **Una historia:** cómo la titula cada periódico, por qué sale donde sale y con qué peso.
 
-![Historia con los titulares de cada medio](docs/capturas/historia.png)
+![Historia con los titulares de cada medio](docs/screenshots/02-story.png)
 
 | | |
 |---|---|
-| ![Vista personalizada](docs/capturas/vista.png) | ![Opinión](docs/capturas/opinion.png) |
-| Una vista creada con una frase | Opinión, por medio |
-| ![Resumen del día](docs/capturas/resumen.png) | ![Periódicos](docs/capturas/periodicos.png) |
-| Resumen del día | Añadir un periódico solo con su dirección |
-| ![Motor de IA](docs/capturas/motor-ia.png) | ![Consumo IA](docs/capturas/consumo.png) |
+| ![Resumen del día](docs/screenshots/03-digest.png) | ![Opinión](docs/screenshots/04-opinion.png) |
+| Resumen del día | Opinión, por medio |
+| ![Periódicos](docs/screenshots/05-newspapers.png) | |
+| Añadir un periódico solo con su dirección | |
+| ![Motor de IA](docs/screenshots/06-ai-engine.png) | ![Consumo IA](docs/screenshots/07-ai-usage.png) |
 | Elegir proveedor y modelo de IA | Consumo y saldo de la IA |
-| ![Ajustes del usuario](docs/capturas/ajustes.png) | |
+| ![Ajustes del usuario](docs/screenshots/08-settings.png) | |
 | Ajustes de cada lector | |
 
 ## Instalación
@@ -112,7 +127,7 @@ embeddings hace falta OpenCode Go u OpenRouter.
 1. Descarga el programa y prepara la configuración:
    ```sh
    git clone https://github.com/jaimealekos/laredaccion.git
-   cd laredaccion
+   cd laredaccion/app
    cp deploy/env.example .env
    ```
 2. Edita `.env`: pon el usuario y el correo del administrador.
@@ -120,14 +135,16 @@ embeddings hace falta OpenCode Go u OpenRouter.
    ```sh
    docker compose up -d
    ```
-4. Busca en el registro el enlace para poner tu contraseña y ábrelo:
+4. Busca en el registro el enlace para poner tu contraseña y ábrelo (con el correo configurado llega
+   por correo y no sale en el registro):
    ```sh
    docker compose logs laredaccion | grep invitacion
    ```
 5. Entra en http://localhost:8098 → **Ajustes → Administración → Motor de IA**, pega tu clave y elige
    el modelo. La primera recogida empieza sola.
 
-Para actualizar: `git pull && docker compose up -d --build`. Los datos se guardan en el volumen de
+Las órdenes de Docker se lanzan siempre desde `app/`. Para actualizar: `git pull && docker compose up -d --build`;
+si vienes de la 0.3 o anterior, mira antes el [registro de cambios](docs/CHANGELOG.md). Los datos se guardan en el volumen de
 Docker `laredaccion_datos` (o en la carpeta que pongas en `LAREDACCION_DATA_PATH`).
 
 ### Publicarlo en internet (HTTPS)
@@ -208,10 +225,12 @@ La versión pública pasó una auditoría de seguridad antes de publicarse. Lo p
 - **Contenedor mínimo:** usuario sin privilegios, sistema de ficheros de solo lectura, sin
   capacidades del núcleo y con el puerto solo en `127.0.0.1` por defecto.
 
-¿Has encontrado un fallo de seguridad? Abre un aviso privado en la pestaña *Security* del repositorio
+Un fallo de seguridad se comunica con un aviso privado en la pestaña *Security* del repositorio,
 en lugar de una incidencia pública.
 
 ## Desarrollo
+
+El programa entero está en `app/`; las órdenes se lanzan desde ahí.
 
 - `backend/`: Python 3.12, FastAPI y SQLite. Solo expone la API JSON de [`docs/API.md`](docs/API.md).
 - `frontend/`: HTML, CSS y JavaScript sin compilación; solo habla con esa API.
@@ -219,7 +238,7 @@ en lugar de una incidencia pública.
 - Arquitectura: [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md).
 
 ```sh
-cd backend && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+cd app/backend && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 LAREDACCION_AI_DISABLED=1 .venv/bin/python -m laredaccion.main     # http://localhost:8098
 .venv/bin/python -m pytest -q
 cd .. && node --test frontend/tests/*.test.mjs

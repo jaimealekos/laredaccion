@@ -1,0 +1,53 @@
+/* Menú privado: flota en el margen, a la izquierda de Portada, y no ocupa sitio en la fila. */
+
+.admin-menu {
+  position: absolute;
+  top: 0;
+  /* 21px más allá del margen: 35px entre el icono y «Portada». Sin sitio, pegado al borde. */
+  left: max(0px, (100% - var(--w-page)) / 2 - 21px);
+  z-index: 12;
+}
+.admin-menu-button {
+  display: flex;
+  align-items: center;
+  width: 24px;
+  height: var(--tabs-h);
+  padding: 0 0 0 2px;
+  border: 0;
+  background: none;
+  color: var(--c-text-2);
+  cursor: pointer;
+}
+.admin-menu-button:hover,
+.admin-menu-button[aria-expanded="true"] { color: var(--c-accent); }
+.admin-menu-button:focus-visible { outline-offset: -2px; }
+
+.admin-menu-panel {
+  position: absolute;
+  top: 100%;
+  left: 4px;
+  width: 220px;
+  /* La mancheta puede estar encima: que el final del menú quede a la vista. */
+  max-height: calc(100dvh - var(--tabs-h) - 130px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-float);
+}
+.admin-menu-panel[hidden] { display: none; }
+.admin-menu-panel ul { margin: 0; padding: var(--sp-1) 0; list-style: none; }
+.tabs .admin-menu-panel a {
+  display: flex;
+  height: auto;
+  min-height: 36px;
+  padding: 0 var(--sp-3);
+}
+.tabs .admin-menu-panel a:hover { color: var(--c-text); background: var(--c-surface-2); }
+/* Estado arriba y la cuenta abajo, apartados de las páginas de Administración. */
+.admin-menu-panel li:nth-child(2),
+.admin-menu-panel li:last-child:not(:first-child) { border-top: 1px solid var(--c-border); }
+@media (pointer: coarse) {
+  .tabs .admin-menu-panel a { min-height: var(--hit); }
+}
