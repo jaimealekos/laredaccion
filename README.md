@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <a href="docs/CHANGELOG.md"><img alt="Versión" src="https://img.shields.io/github/v/tag/jaimealekos/laredaccion?label=versi%C3%B3n"></a>
+  <a href="docs/CHANGELOG.md"><img alt="Versión" src="https://img.shields.io/github/v/release/jaimealekos/laredaccion?label=versi%C3%B3n"></a>
   <a href="LICENSE"><img alt="Licencia: MIT" src="https://img.shields.io/badge/licencia-MIT-green"></a>
   <img alt="Plataforma: Docker" src="https://img.shields.io/badge/plataforma-Docker-lightgrey">
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-47848f">
